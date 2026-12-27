@@ -1,0 +1,8 @@
+{
+  "name": "CAIRN Protocol Node & Overlay Journal",
+  "description": "Content-Addressed Immutable Research Networks: cryptographic double-blind overlay peer review, RFC 9474 blind tickets, RFC 9591 FROST editorial certification, RFC 6962 Transparency Log, and PoR-Chain consortium pinning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
