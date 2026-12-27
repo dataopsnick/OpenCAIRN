@@ -11,6 +11,8 @@ import {
   Unlock,
   Search,
   ExternalLink,
+  FileText,
+  ArrowUpRight,
   X,
 } from 'lucide-react';
 import type { CairnStateSnapshot, PaperDTO } from '../types/cairn';
@@ -420,14 +422,46 @@ export function ArchiveView({
     <div className="space-y-8">
       {/* Calm Apple Masthead + arXiv Archive / Subject Class Navigator */}
       <section className="space-y-6">
-        <div className="space-y-2 max-w-2xl">
-          <h1 className="text-3xl sm:text-[40px] font-semibold text-[#1D1D1F] leading-[1.12]">
-            Permanent, verifiable research.
-          </h1>
-          <p className="text-[15px] text-[#6E6E73] leading-relaxed">
-            Open-access papers signed by university editorial boards, independently verified in your
-            browser, and preserved across {state.libraries.filter((l) => l.status === 'active').length} research libraries.
-          </p>
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <h1 className="text-3xl sm:text-[40px] font-semibold text-[#1D1D1F] leading-[1.12]">
+              Permanent, verifiable research.
+            </h1>
+            <p className="text-[15px] text-[#6E6E73] leading-relaxed">
+              Open-access papers signed by university editorial boards, independently verified in your
+              browser, and preserved across {state.libraries.filter((l) => l.status === 'active').length} research libraries.
+            </p>
+          </div>
+
+          <aside
+            aria-label="Reference protocol paper"
+            className="bg-white/80 backdrop-blur-sm border border-black/[0.08] rounded-xl px-4 py-3 shrink-0 self-start md:self-end space-y-1"
+          >
+            <div className="text-[11px] font-medium text-[#6E6E73]">
+              Reference Implementation · Preprint v0
+            </div>
+            <div className="flex items-center gap-3 text-[13px]">
+              <a
+                href="/paper/(preprint%20v0)%20paper.pdf"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 font-medium text-[#0071E3] hover:underline whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5 shrink-0" />
+                <span>Read the Paper (PDF)</span>
+                <ArrowUpRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+              </a>
+              <span className="text-black/[0.18]" aria-hidden="true">·</span>
+              <a
+                href="/paper/main.tex"
+                target="_blank"
+                rel="noreferrer"
+                className="text-[#6E6E73] hover:text-[#1D1D1F] transition-colors whitespace-nowrap"
+              >
+                LaTeX
+              </a>
+            </div>
+          </aside>
         </div>
 
         {/* Search, arXiv Discipline / Topic A-Z Index & Unhidden Paginated Results */}

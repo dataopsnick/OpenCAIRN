@@ -1,0 +1,1021 @@
+\documentclass[11pt,a4paper]{article}
+
+% Standard academic & IACR ePrint packages
+\usepackage[T1]{fontenc}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{rotating}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{authblk}
+\usepackage[hidelinks]{hyperref}
+
+% Left-aligned flexible X column for tabularx
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\emergencystretch=1.2em
+\brokenpenalty=10000
+
+% Reference code styling
+\definecolor{codebg}{rgb}{0.97,0.97,0.98}
+\definecolor{codegreen}{rgb}{0.13,0.55,0.13}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{codeblue}{rgb}{0.0,0.25,0.65}
+
+\lstdefinestyle{cairnstyle}{
+    backgroundcolor=\color{codebg},
+    commentstyle=\color{codegreen}\itshape,
+    keywordstyle=\color{codeblue}\bfseries,
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codepurple},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=true,
+    breaklines=true,
+    postbreak=\mbox{\textcolor{codegray}{$\hookrightarrow$}\space},
+    captionpos=b,
+    keepspaces=true,
+    numbers=left,
+    numbersep=5pt,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=4,
+    frame=single,
+    rulecolor=\color{black!15}
+}
+\lstset{style=cairnstyle}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{corollary}{Corollary}
+\newtheorem{lemma}{Lemma}
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+
+\title{\textbf{CAIRN: Content-Addressed Immutable Research Networks}}
+
+\author{CAIRN Protocol Working Group\\
+        \texttt{cairn@cybergolem.ai}}
+\date{December 26, 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Centralized commercial publishers and single-origin preprint servers conflate \emph{byte dissemination} with \emph{epistemic certification}, exposing global scientific infrastructure to single-point-of-failure outages (e.g., scraper-induced \texttt{503 Service Unavailable} blackouts), link rot, copyright lock-in, and monopoly subscription rents. Yet naive peer-to-peer replacements---simply placing PDFs on IPFS and signing JSON files---fail on five fundamental cryptographic and systems barriers: dual-transport hash split-brain across IPFS and BitTorrent, static author-key fragility and retroactive revision equivocation, the tension between double-blind anonymity and public verifiability of peer review, free-riding ``dead torrent'' decay in volunteer pinning rings, and unbounded Sybil/AI-slop ingestion flooding. We introduce \textbf{CAIRN (Content-Addressed Immutable Research Networks)}, a four-layer cryptographic publishing protocol and complete engineering specification unifying: (i) deterministic IPLD \texttt{DAG-CBOR} (\texttt{0x71}) \texttt{CIDv1} bundles cross-linked to \textbf{BitTorrent v2 (BEP~52)} SHA-256 per-file Merkle roots for multi-gigabyte datasets; (ii) self-certifying \texttt{did:cairn} key-rotation chains anchored to institutional/ORCID attestations and immutable parent-chained \texttt{ManuscriptRevision} DAGs enforcing machine-verifiable Rights Retention licenses; (iii) a \textbf{Double-Blind Overlay Peer-Review Protocol} combining salted author commitments, per-submission \textbf{RFC~9474} (\texttt{RSABSSA-SHA384-PSS-Randomized}) blind reviewer tickets guaranteeing $m$-anonymity even against handling editors alongside optional private tenure-credit openings, \textbf{RFC~9591 FROST} ($t$-of-$n$ Ed25519) threshold editorial certification, and an \textbf{RFC~6962 / RFC~9162} append-only Merkle Transparency Log preventing split-view equivocation; and (iv) \textbf{Consortium Pinning Rings} of university libraries audited via latency-bounded \textbf{Sequential Dependent-Block Proofs of Retrievability (PoR-Chain)} ($q=64$ chained $16\text{ KiB}$ blocks defeating remote outsourcing) paired with curated, stateless multi-gateway HTTPS failover. We prove unforgeability, double-blind $m$-unlinkability, split-view detection, and $<10^{-12}$ annual corpus loss probability at $<\$1{,}500/\text{yr}$ per library rack, and provide self-contained Python reference implementations, wire schemas, HTTP/RPC interfaces, and a seven-gate conformance suite sufficient for direct end-to-end implementation.
+\end{abstract}
+
+\section{Introduction: Decoupling Bytes from Epistemic Certification}
+Modern scholarly publishing rests on an architectural anachronism. Although hosting and serving a 5~MB PDF plus LaTeX source bundle costs fractions of a cent per year, global research institutions pay legacy commercial publishers billions of dollars annually in subscription and Article Processing Charge (APC) fees~\cite{gowers_discrete_2015,coalition_s_rrs}. Worse, anchoring scientific literature to fragile, centralized HTTP origins (\texttt{link.springer.com/article/...}) creates catastrophic availability and integrity failures: automated AI crawler floods routinely trigger \texttt{503 Service Unavailable} outages across major publisher CDNs, link rot breaks supplementary datasets and code repositories, and opaque centralized databases permit silent post-publication alteration without cryptographic audit trails.
+
+Components of a decentralized alternative already exist in isolation: \textbf{Academic Torrents}~\cite{lo_academic_torrents_2016} distributes hundreds of terabytes of scientific datasets peer-to-peer; \textbf{arXiv overlay journals} such as \emph{Discrete Analysis}~\cite{gowers_discrete_2015,ball_nature_2015}, \emph{JMLR}, and \emph{TMLR} decouple peer review from manuscript hosting; and open bibliographic graphs like \textbf{OpenAlex}~\cite{priem_openalex_2022} index metadata openly. However, assembling these pieces into a drop-in, adversarial-grade replacement for commercial journals exposes five concrete cryptographic and distributed-systems barriers that naive ``IPFS + signed JSON'' designs fail to solve:
+
+\begin{enumerate}
+    \item \textbf{Dual-Transport Content-Addressing Split-Brain:} IPFS UnixFS protobuf trees (\texttt{dag-pb}, \texttt{0x70}), non-canonical JSON metadata, and legacy SHA-1 BitTorrent~v1 infohashes produce incompatible content digests for the same artifacts, breaking cross-referencing between compact papers/LaTeX sources and multi-gigabyte machine-learning weights or genomic datasets.
+    \item \textbf{Key Fragility \& Retroactive Revision Equivocation:} Static author keys fail when researchers lose devices or change institutional affiliations, while mutable preprint URLs allow authors or servers to overwrite peer-reviewed camera-ready files without leaving a verifiable parent-child history.
+    \item \textbf{The Double-Blind Verification Paradox \& Editorial Capture:} Naive signed review JSON destroys double-blind anonymity (author DIDs leak identity during review; reviewer DIDs expose referees to retaliation). Conversely, unsigned reviews invite trivial Sybil review stuffing, while single-key editorial boards allow one compromised or rogue editor to forge an acceptance or silently retract an inconvenient paper.
+    \item \textbf{Consortium Free-Riding (``Dead Torrents'') \& Split-View Equivocation:} Peer-to-peer archives suffer catastrophic availability decay if participating university libraries claim to pin papers while silently dropping cold blocks to save storage, or if a dishonest library/log server serves different attestation views to different communities.
+    \item \textbf{Sybil AI-Slop Flooding, Copyright Liability, \& Gateway DDoS:} An uncurated P2P network immediately drowns in automated AI-generated spam; mirroring copyrighted publisher PDFs triggers legal takedowns (the Sci-Hub failure mode); and thin HTTPS web gateways remain vulnerable to scraper DDoS unless clients verify CIDs across stateless failover mirrors.
+\end{enumerate}
+
+\noindent\textbf{Contributions.} We present \textbf{CAIRN}, a cryptographically specified, four-layer academic publishing protocol that resolves all five barriers simultaneously while serving as a complete, unambiguous engineering specification. Specifically: (1)~Section~\ref{sec:wire} defines CAIRN's adversarial model, canonical \texttt{DAG-CBOR} \texttt{CIDv1} + BEP-52 wire formats, domain separation tags, and exact IPLD schemas; (2)~Section~\ref{sec:arch} specifies the four-layer protocol including RFC~9474 blind reviewer tickets, RFC~9591 FROST threshold editorial signatures, RFC~6962/9162 Transparency Logs, and Sequential Dependent-Block PoR-Chain pinning audits; (3)~Section~\ref{sec:security} establishes formal security and durability guarantees (full proofs in Appendix~\ref{app:proofs}); (4)~Section~\ref{sec:code} provides a self-contained, runnable Python~3.11+ reference implementation of all core cryptographic primitives; (5)~Sections~\ref{sec:econ}--\ref{sec:policy} quantify global scaling economics and institutional transition mechanics (Rights Retention, overlay prestige, and Sybil quarantine); and (6)~Appendix~\ref{app:agent} furnishes an end-to-end engineering blueprint---including REST/RPC gateway specifications, CLI daemon code, and a seven-gate automated conformance suite---enabling any software engineer or autonomous coding agent to build and verify a working CAIRN node directly from this manuscript.
+
+\section{System Model, Cryptographic Primitives, and Wire Specification}
+\label{sec:wire}
+
+\subsection{Participants and Adversarial Threat Model}
+A CAIRN deployment comprises five participant classes: (1)~\emph{Authors} ($\mathcal{A}$), who package manuscripts, source code, and datasets and submit them for review; (2)~\emph{Editorial Boards} ($\mathcal{B}$), organized as $n$-member committees governing overlay journals under a $(t,n)$ threshold group public key $\mathsf{PK}_{\mathcal{B}}$; (3)~\emph{Reviewers} ($\mathcal{R}$), invited per submission in pools of size $m$; (4)~\emph{Consortium Pinning Libraries} ($\mathcal{L} = \{L_1, \dots, L_{N_{\text{lib}}}\}$), university and national-lab nodes operating IPFS/BitTorrent~v2 storage shards and Transparency Log witnesses; and (5)~\emph{Stateless Web Gateways \& Readers} ($\mathcal{G}, \mathcal{U}$), resolving content over HTTPS or browser-native P2P transports.
+
+\begin{definition}[CAIRN Adversarial Publishing \& Overlay Review Game]
+Let $\lambda = 128$ be the security parameter. A probabilistic polynomial-time (PPT) adversary $\mathcal{M}$ may: (i)~generate unbounded Sybil identities and inject arbitrary AI-generated content onto the public IPFS/BitTorrent DHT; (ii)~corrupt strictly fewer than $t$ members of any honest editorial board $\mathcal{B}$; (iii)~compromise a handling editor attempting to de-anonymize honest reviewers within an invited pool of size $m \ge 2$; (iv)~corrupt up to $f_{\mathrm{lib}} < 1/2$ of consortium pinning libraries (attempting to drop fraction $\delta$ of their assigned shard or answer PoR audits by remote proxy outsourcing); (v)~operate malicious Transparency Log mirrors attempting split-view equivocation; and (vi)~launch volumetric HTTP DDoS against any proper subset of web gateways. CAIRN must simultaneously guarantee \emph{Artifact Integrity}, \emph{Editorial Unforgeability}, \emph{Double-Blind $m$-Anonymity}, \emph{Sybil-Review Immunity}, \emph{Equivocation Detection}, \emph{Local-Storage PoR Soundness}, and \emph{Curated Pinning Quarantine}.
+\end{definition}
+
+\subsection{Canonical Encoding, Domain Separation, and Dual-Root Addressing}
+Cross-language determinism is mandatory so that independent Go, Rust, TypeScript, and Python implementations compute byte-identical digests and signatures.
+
+\paragraph{Strict IPLD DAG-CBOR (\texttt{0x71}).}
+All structured CAIRN objects are serialized as \textbf{strict IPLD DAG-CBOR} following RFC~8949 Core Deterministic Encoding~\cite{rfc8949} with IPLD restrictions: (a)~definite-length arrays, maps, text strings, and byte strings only; (b)~integers encoded in shortest canonical form (no bignums, Tag~2/3 forbidden); (c)~floating-point values forbidden in all signed metadata (scores use fixed-point scaled integers, e.g., $0$--$1000$ representing $0.00$--$10.00$); (d)~map keys must be UTF-8 text strings sorted \emph{length-first, then bytewise} (shorter UTF-8 byte length first; equal lengths sorted lexicographically by UTF-8 bytes, matching the encoded-byte order of RFC~8949 \S4.2.1); (e)~IPLD links encoded exclusively as CBOR Tag~42 (\texttt{0xd82a}) wrapping \texttt{0x00 || raw\_cid\_bytes}; and (f)~optional fields omitted entirely when absent (never serialized as \texttt{null}).
+
+\paragraph{Content Identifiers (\texttt{CIDv1}) and BitTorrent~v2 (BEP~52) Roots.}
+Every binary artifact block ($256\text{ KiB}$ fixed chunking for IPFS raw leaves, or $16\text{ KiB}$ aligned sub-blocks for PoR-Chain compatibility) and every DAG-CBOR object is addressed by a 36-byte binary \texttt{CIDv1}:
+\begin{equation}
+    \mathsf{CIDv1}(\text{codec}, m) \;=\; \texttt{0x01} \,\|\, \text{codec} \,\|\, \texttt{0x12} \,\|\, \texttt{0x20} \,\|\, \text{SHA-256}(m),
+\label{eq:cidv1}
+\end{equation}
+where $\text{codec} = \texttt{0x55}$ (\texttt{raw}) for raw file chunks and $\text{codec} = \texttt{0x71}$ (\texttt{dag-cbor}) for IPLD metadata nodes. Textual representation uses multibase prefix \texttt{'b'} followed by RFC~4648 lowercase base32 without padding (e.g., \texttt{bafyrei...} for \texttt{dag-cbor}, \texttt{bafkrei...} for \texttt{raw}). For supplementary datasets, code archives, or model weights exceeding $100\text{ MiB}$, CAIRN additionally computes the exact \textbf{BitTorrent~v2 (BEP~52)}~\cite{bep52} per-file SHA-256 Merkle root over $16\text{ KiB}$ ($16{,}384$-byte) leaf blocks: for a file with $L \ge 2$ blocks, leaf digests $\{h_i = \text{SHA-256}(b_i)\}_{i=0}^{L-1}$ are right-padded with $32$-byte zero digests ($\texttt{0x00}^{32}$) to $2^{\lceil \log_2 L \rceil}$ leaves and pairwise hashed via $\text{SHA-256}(L_{\text{child}} \,\|\, R_{\text{child}})$ (for $L=1$, the root is $h_0$). Both the IPLD root CID and the BEP-52 \texttt{pieces\_root} (plus \texttt{infohash\_v2}) are bound inside \texttt{PaperBundle}.
+
+\paragraph{Strict Ed25519, Threshold FROST, and Domain Separation.}
+All single-party signatures use \textbf{Ed25519 (RFC~8032)}~\cite{rfc8032} with \emph{strict verification} per Brendel et al.~\cite{brendel_ed25519_2021}: verifiers MUST reject non-canonical point encodings ($y \ge 2^{255}-19$), non-canonical scalars ($S \ge \ell$), and small-order torsion public keys/points, enforcing cofactorless verification $[S]B = R + [k]A$ so every public key maps 1-to-1 to a canonical byte string. Editorial board quorum signatures use \textbf{FROST(Ed25519, SHA-512) (RFC~9591)}~\cite{rfc9591}, outputting a standard 64-byte Ed25519 signature indistinguishable from a single-signer Ed25519 signature under group public key $\mathsf{PK}_{\mathcal{B}}$. Every signature and hash commitment MUST prepend its exact ASCII domain separation tag (DST) from Table~\ref{tab:dst} followed by a null byte \texttt{0x00}:
+\begin{equation}
+    \sigma = \text{Ed25519.Sign}\Big(sk,\; \text{DST} \,\|\, \texttt{0x00} \,\|\, \text{SHA-256}(\text{DAG-CBOR}(\text{payload}))\Big).
+\label{eq:sig}
+\end{equation}
+
+\begin{table}[!ht]
+\centering
+\caption{Normative CAIRN~v1 Domain Separation Tags (DSTs) preventing cross-protocol signature and hash replay.}
+\label{tab:dst}
+\vspace{4pt}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}llL@{}}
+\toprule
+\textbf{Protocol Object / Operation} & \textbf{ASCII DST String} & \textbf{Signed / Hashed Preimage Structure} \\
+\midrule
+Identity Rotation Record & \texttt{CAIRN-ID-ROT-v1} & $\text{DST} \| \texttt{0x00} \| \text{SHA-256}(\text{DAG-CBOR}(\texttt{IdentityDoc}\setminus\{\texttt{sig}\}))$ \\
+Manuscript Revision & \texttt{CAIRN-REV-v1} & $\text{DST} \| \texttt{0x00} \| \text{SHA-256}(\text{DAG-CBOR}(\texttt{ManuscriptRevision}\setminus\{\texttt{sigs}\}))$ \\
+Double-Blind Author Commit & \texttt{CAIRN-AUTH-COMMIT-v1} & $\text{SHA-256}(\text{DST} \| \texttt{0x00} \| \text{blind\_cid} \| \text{DAG-CBOR}(\text{author\_dids}) \| r_{\text{auth}})$ \\
+Review Pool Announcement & \texttt{CAIRN-POOL-v1} & $\text{DST} \| \texttt{0x00} \| \text{SHA-256}(\text{DAG-CBOR}(\texttt{ReviewPoolAnnouncement}\setminus\{\texttt{sig}\}))$ \\
+RFC~9474 Blind Ticket Msg & \texttt{CAIRN-TICKET-v1} & $\text{DST} \| \texttt{0x00} \| \text{journal\_did} \| \text{submission\_cid} \| pk_{\text{eph}}$ (prefixed per RFC~9474) \\
+Anonymous Review Attest. & \texttt{CAIRN-REVIEW-v1} & $\text{DST} \| \texttt{0x00} \| \text{SHA-256}(\text{DAG-CBOR}(\texttt{ReviewAttestation}\setminus\{\texttt{sig}\}))$ \\
+Private Tenure Credit Commit & \texttt{CAIRN-CREDIT-v1} & $\text{SHA-256}(\text{DST} \| \texttt{0x00} \| \text{reviewer\_did} \| pk_{\text{eph}} \| r_{\text{credit}})$ \\
+FROST Editorial Decision & \texttt{CAIRN-DECISION-v1} & $\text{DST} \| \texttt{0x00} \| \text{SHA-256}(\text{DAG-CBOR}(\texttt{EditorialDecision}\setminus\{\texttt{sig}\}))$ \\
+De-Anonymization Opening & \texttt{CAIRN-DEANON-v1} & $\text{DST} \| \texttt{0x00} \| \text{SHA-256}(\text{DAG-CBOR}(\texttt{DeAnonAttestation}\setminus\{\texttt{sigs}\}))$ \\
+Transparency Log STH & \texttt{CAIRN-STH-v1} & $\text{DST} \| \texttt{0x00} \| \text{uint64\_be}(N) \| \text{uint64\_be}(t_{\text{unix}}) \| \text{root}_{32}$ \\
+PoR-Chain Epoch Challenge & \texttt{CAIRN-POR-STEP-v1} & $\text{SHA-256}(\text{DST} \| \texttt{0x00} \| h_{i-1} \| B_{i-1})$ (init $h_0$ from STH + peer ID) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Normative IPLD Record Schemas}
+Table~\ref{tab:schemas} specifies the exact DAG-CBOR schemas for all eight CAIRN protocol objects. Any conforming node or coding agent MUST enforce every required field, type constraint, and omitted-if-absent rule prior to CID calculation or signature verification.
+
+\begin{table}[!htbp]
+\centering
+\caption{Normative IPLD \texttt{DAG-CBOR} (\texttt{0x71}) schemas for all CAIRN~v1 protocol records. All CID references use CBOR Tag~42; all binary keys/digests/signatures use CBOR major type~2 (\texttt{bstr}).}
+\label{tab:schemas}
+\vspace{4pt}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.26\textwidth}L@{}}
+\toprule
+\textbf{Record Type} & \textbf{Normative Fields (\texttt{name: type}) and Validation Invariants} \\
+\midrule
+\texttt{IdentityDoc} & \texttt{v: 1}, \texttt{seq: uint}, \texttt{prev: CID?} (omitted iff \texttt{seq==0}), \texttt{active\_pk: bstr(32)} (Ed25519), \texttt{recovery\_pk: bstr(32)}, \texttt{orcid: tstr?} (\texttt{0000-000X-XXXX-XXXX}), \texttt{dns\_domain: tstr?}, \texttt{ts: uint}, \texttt{sig: bstr(64)} (signed by prior \texttt{active\_pk} or \texttt{recovery\_pk}; self-signed at \texttt{seq==0}). DID is \texttt{did:cairn:<base32(SHA-256(genesis\_cid)[:20])>}. \\
+\midrule
+\texttt{PaperBundle} & \texttt{v: 1}, \texttt{title: tstr}, \texttt{abstract: tstr}, \texttt{pdf\_root: CID} (raw/chunked $16\text{ KiB}$ Merkle root), \texttt{pdf\_size: uint}, \texttt{tex\_root: CID?}, \texttt{code\_commit: bstr(20|32)?}, \texttt{artifacts: list<\{name: tstr, size: uint, cid: CID, bep52\_root: bstr(32)?, infohash\_v2: bstr(32)?\}>}, \texttt{citations: list<CID>} (sorted unique), \texttt{blind: bool}. \\
+\midrule
+\texttt{ManuscriptRevision} & \texttt{v: 1}, \texttt{bundle: CID} (\texttt{PaperBundle}), \texttt{parent: CID?} (prior revision), \texttt{stage: "preprint"|"blind\_sub"|"camera\_ready"|"errata"}, \texttt{authors: list<tstr>?} (DIDs; omitted iff \texttt{stage=="blind\_sub"}), \texttt{author\_commit: bstr(32)?} ($C_{\text{auth}}$; required iff \texttt{stage=="blind\_sub"}), \texttt{license\_spdx: tstr} (e.g., \texttt{"CC-BY-4.0"}), \texttt{rrs\_statement: tstr?} (cOAlition~S Rights Retention clause), \texttt{ts: uint}, \texttt{sigs: list<bstr(64)>} (one per author DID, or ephemeral submitter key if \texttt{blind\_sub}). \\
+\midrule
+\texttt{ReviewPoolAnnounce} & \texttt{v: 1}, \texttt{journal\_did: tstr}, \texttt{submission\_cid: CID} (\texttt{ManuscriptRevision}), \texttt{pk\_blind\_der: bstr} (RFC~9474 RSA-2048 SPKI DER; omitted in Mode~A), \texttt{mode: "blind\_rsa"|"ephem\_ed25519"}, \texttt{pool\_size: uint} ($m \ge 2$), \texttt{deadline: uint}, \texttt{sig: bstr(64)} (Ed25519 / FROST under $\mathsf{PK}_{\mathcal{B}}$). \\
+\midrule
+\texttt{ReviewAttestation} & \texttt{v: 1}, \texttt{pool\_cid: CID} (\texttt{ReviewPoolAnnounce}), \texttt{submission\_cid: CID}, \texttt{pk\_eph: bstr(32)} (ephemeral Ed25519 key), \texttt{ticket\_prefix: bstr(32)?} (RFC~9474 random prefix; Mode~B), \texttt{ticket\_sig: bstr(256|64)} (RSA-PSS sig under \texttt{pk\_blind}, or board Ed25519 sig in Mode~A), \texttt{body\_cid: CID} (Markdown/LaTeX review), \texttt{scores: map<tstr,uint>} (fixed-point $0..1000$), \texttt{credit\_commit: bstr(32)?} ($C_{\text{credit}}$), \texttt{ts: uint}, \texttt{sig: bstr(64)} (signed by $sk_{\text{eph}}$). \\
+\midrule
+\texttt{EditorialDecision} & \texttt{v: 1}, \texttt{journal\_did: tstr}, \texttt{submission\_cid: CID}, \texttt{decision: "ACCEPT"|"REJECT"|"RETRACT"}, \texttt{review\_cids: list<CID>} (verified reviews considered), \texttt{rationale\_cid: CID}, \texttt{volume: tstr?}, \texttt{replaces\_cid: CID?} (for retractions), \texttt{ts: uint}, \texttt{sig: bstr(64)} (RFC~9591 FROST $t$-of-$n$ Ed25519 sig under $\mathsf{PK}_{\mathcal{B}}$). \\
+\midrule
+\texttt{DeAnonAttestation} & \texttt{v: 1}, \texttt{blind\_sub\_cid: CID}, \texttt{camera\_ready\_cid: CID} (\texttt{ManuscriptRevision} with \texttt{parent==blind\_sub\_cid}), \texttt{authors: list<tstr>} (DIDs), \texttt{salt: bstr(32)} ($r_{\text{auth}}$ opening $C_{\text{auth}}$), \texttt{ts: uint}, \texttt{sigs: list<bstr(64)>} (each author DID). \\
+\midrule
+\texttt{SignedTreeHead} & \texttt{v: 1}, \texttt{log\_id: tstr}, \texttt{tree\_size: uint} ($N$), \texttt{ts: uint}, \texttt{root\_hash: bstr(32)} (RFC~6962 MTH), \texttt{sig: bstr(64)} (log key), \texttt{cosigs: map<tstr,bstr(64)>} (witness library Ed25519 cosignatures). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{The Four-Layer CAIRN Protocol Architecture}
+\label{sec:arch}
+
+\subsection{Layer 1: Dual-Root Storage \& Audited Consortium Pinning Rings}
+To eliminate both centralized CDNs and the ``dead torrent'' decay of unincentivized P2P swarms, CAIRN organizes $N_{\text{lib}}$ university libraries, national laboratories, and research archives into a \textbf{Consortium Pinning Ring} executing two coordinated mechanisms:
+
+\paragraph{Consistent-Hashing Geographic Sharding.}
+Each verified library node $L_u \in \mathcal{L}$ publishes its peer identifier $\text{pid}_u$, autonomous system number ($\text{ASN}_u$), and ISO-3166 country code ($\text{cc}_u$) in the consortium registry. For every curated artifact CID $c$ accepted by the library's \texttt{TrustPolicy} (Section~\ref{sec:layer4}), deterministic Rendezvous (Highest Random Weight) Hashing ranks libraries by
+\begin{equation}
+    w(c, u) \;=\; \text{uint64\_be}\Big(\text{SHA-256}\big(\texttt{"CAIRN-SHARD-v1"} \,\|\, c \,\|\, \text{pid}_u\big)[:8]\Big),
+\label{eq:hrw}
+\end{equation}
+selecting the top $R_{\text{rep}}$ nodes ($R_{\text{rep}} = 12$ default) subject to a jurisdictional diversity constraint (at most $2$ replicas per $\text{ASN}$ and at most $4$ per country). Core literature bundles ($\le 100\text{ MiB}$) are chunked into $16\text{ KiB}$ raw leaves (\texttt{0x55}) arranged in a binary SHA-256 Merkle tree (identical leaf granularity to BEP~52) and replicated over IPFS Bitswap; datasets $> 100\text{ MiB}$ are additionally seeded via BitTorrent~v2 (BEP~52) swarms using the exact same $16\text{ KiB}$ leaf blocks.
+
+\paragraph{Sequential Dependent-Block Proof-of-Retrievability (PoR-Chain).}
+To deter free-riding libraries from advertising pins while deleting cold blocks---and simultaneously defeat \emph{remote proxy outsourcing} where a dishonest node fetches challenged blocks on-demand from honest peers---consortium peers execute an epochal \textbf{PoR-Chain} audit every epoch $e$ (e.g., daily):
+\begin{enumerate}
+    \item \textbf{Deterministic Epoch Seed:} Let $R_e$ be the witness-cosigned Transparency Log root hash at the epoch boundary. For target node $L_u$ holding sorted assigned leaf-block index $\mathcal{I}_u$ of cardinality $M_u$, challenger $L_v$ initializes $h_0 = \text{SHA-256}(\texttt{"CAIRN-POR-INIT-v1"} \,\|\, R_e \,\|\, e \,\|\, \text{pid}_u \,\|\, \text{nonce}_v)$ and transmits $(e, \text{nonce}_v)$ to $L_u$, starting a strict wall-clock timer with deadline $\Delta_{\text{por}} = 500\text{ ms}$.
+    \item \textbf{Sequential Chained Retrieval:} For $i = 0, \dots, q-1$ ($q = 64$), $L_u$ deterministically computes index $\text{idx}_i = \text{uint64\_be}(h_i[:8]) \bmod M_u$, reads the $16\text{ KiB}$ raw block $B_i$ corresponding to $\mathcal{I}_u[\text{idx}_i]$ from local storage, retrieves its $O(\log L)$ Merkle inclusion path $\pi_i$ to its artifact root, and chains
+    \begin{equation}
+        h_{i+1} \;=\; \text{SHA-256}\big(\texttt{"CAIRN-POR-STEP-v1"} \,\|\, \texttt{0x00} \,\|\, h_i \,\|\, B_i\big).
+    \label{eq:por_chain}
+    \end{equation}
+    \item \textbf{Stateless Verification \& Automated Repair:} $L_u$ returns $\{(B_i, \pi_i)\}_{i=0}^{q-1}$ ($1\text{ MiB}$ total for $q=64$, $\sim 8\text{ ms}$ over $1\text{ Gbps}$ campus links). Challenger $L_v$ checks: (a)~response arrived within $\Delta_{\text{por}}$; (b)~every $(B_i, \pi_i)$ verifies against the artifact's committed Merkle root; and (c)~every index $\text{idx}_i$ matches the sequential chain Eq.~\eqref{eq:por_chain}. Because $\text{idx}_i$ is unpredictable until $B_{i-1}$ is retrieved, a remote proxy outsourcer must incur $q=64$ sequential WAN round-trips ($\ge 64 \times 40\text{ ms} = 2{,}560\text{ ms} \gg \Delta_{\text{por}}$), whereas local NVMe/SSD storage completes all 64 reads in $<25\text{ ms}$. Any node failing two consecutive epochs is evicted from active HRW routing, triggering automatic re-replication by the $(R_{\text{rep}}+1)$-th ranked library.
+\end{enumerate}
+
+\subsection{Layer 2: Self-Certifying DID Key Chains \& Immutable Revision DAGs}
+Authors and editorial boards hold self-certifying identifiers \texttt{did:cairn:<id>} derived from the SHA-256 digest of their genesis \texttt{IdentityDoc} CID (\texttt{seq == 0}). Key rotation is performed by appending a new \texttt{IdentityDoc} with \texttt{seq + 1} and \texttt{prev} pointing to the prior CID, signed by either the current \texttt{active\_pk} (routine rotation) or offline hardware-backed \texttt{recovery\_pk} (compromise recovery), and committing the rotation to the Transparency Log so verifiers resolve the active key at any historical timestamp $t$. Real-world identity binding is anchored off-chain via bidirectional verification: an author's institutional domain publishes a DNS TXT record (\texttt{\_cairn.<dept>.edu TXT "v=cairn1; did=did:cairn:..."}) or an ORCID profile lists the author's \texttt{did:cairn} URI, allowing gateways to display verified institutional badges without introducing a centralized identity provider.
+
+Manuscript evolution forms an immutable Git-like DAG of \texttt{ManuscriptRevision} nodes: $\text{Preprint } v_1 \leftarrow \text{Blind Submission } v_2 \leftarrow \text{Camera-Ready } v_3 \leftarrow \text{Errata } v_4$. Because every \texttt{EditorialDecision} signs the exact \texttt{submission\_cid} (or \texttt{camera\_ready\_cid}), subsequent author typos or errata create new child CIDs while leaving the peer-reviewed certified version permanently intact and independently resolvable.
+
+\subsection{Layer 3: Double-Blind Overlay Review, FROST Certification, \& Transparency Logs}
+CAIRN decouples publication from peer review while preserving strict double-blind confidentiality, Sybil immunity, and board-capture resistance across four cryptographic phases:
+
+\paragraph{Phase 1: Double-Blind Submission via Salted Commitments.}
+To submit anonymously to overlay journal $\mathcal{B}$, authors construct an anonymized \texttt{PaperBundle} ($\text{blind}=\texttt{true}$, stripping author names/metadata) with root $\text{cid}_{\text{blind}}$, sample a 256-bit secret salt $r_{\text{auth}} \stackrel{\$}{\leftarrow} \{0,1\}^{256}$, and compute
+\begin{equation}
+    C_{\text{auth}} \;=\; \text{SHA-256}\big(\texttt{"CAIRN-AUTH-COMMIT-v1"} \,\|\, \texttt{0x00} \,\|\, \text{cid}_{\text{blind}} \,\|\, \text{DAG-CBOR}(\text{author\_dids}) \,\|\, r_{\text{auth}}\big).
+\label{eq:auth_commit}
+\end{equation}
+The authors publish a \texttt{ManuscriptRevision} (\texttt{stage="blind\_sub"}) containing $C_{\text{auth}}$ signed by a one-time submitter keypair (retaining $r_{\text{auth}}$ privately until acceptance or public de-anonymization).
+
+\paragraph{Phase 2: Accountable Anonymous Reviews via RFC~9474 Blind Tickets.}
+Upon receiving a valid submission $\text{cid}_{\text{sub}}$, the editorial board $\mathcal{B}$ invites $m \ge 2$ qualified referees and generates a \emph{fresh per-submission} RSA-2048 keypair $(pk_{\text{blind}}, sk_{\text{blind}})$. The board signs and logs a \texttt{ReviewPoolAnnouncement} binding $pk_{\text{blind}}$, $\text{cid}_{\text{sub}}$, and $m$ under $\mathsf{PK}_{\mathcal{B}}$. Each invited reviewer $j \in \{1,\dots,m\}$ then executes \textbf{RFC~9474 (\texttt{RSABSSA-SHA384-PSS-Randomized})}~\cite{rfc9474}:
+\begin{enumerate}
+    \item Reviewer $j$ generates a fresh ephemeral Ed25519 keypair $(sk_{\text{eph},j}, pk_{\text{eph},j})$, forms ticket message $\mu_j = \texttt{"CAIRN-TICKET-v1"} \,\|\, \texttt{0x00} \,\|\, \text{journal\_did} \,\|\, \text{cid}_{\text{sub}} \,\|\, pk_{\text{eph},j}$, samples a 32-byte random prefix $\rho_j$ (RFC~9474 randomized preparation), blinds $\rho_j \| \mu_j$ with random $r_j \in \mathbb{Z}_N^*$ into $\tilde{m}_j = \text{EMSA-PSS}(\rho_j \| \mu_j) \cdot r_j^e \bmod N$, and sends $\tilde{m}_j$ to $\mathcal{B}$ over an authenticated channel proving they are invitee $j$.
+    \item $\mathcal{B}$ verifies invitee $j$ has not previously claimed a ticket for $\text{cid}_{\text{sub}}$ (strictly enforcing $\le m$ issuances), computes $\tilde{s}_j = \tilde{m}_j^d \bmod N$, returns $\tilde{s}_j$, and destroys $sk_{\text{blind}}$ once all $m$ tickets are issued or the deadline passes.
+    \item Reviewer $j$ unblinds $\sigma_{\text{ticket},j} = \tilde{s}_j \cdot r_j^{-1} \bmod N$, optionally computes a private tenure-credit commitment $C_{\text{credit},j} = \text{SHA-256}(\texttt{"CAIRN-CREDIT-v1"} \,\|\, \texttt{0x00} \,\|\, \text{did}_j \,\|\, pk_{\text{eph},j} \,\|\, r_{\text{credit},j})$, signs \texttt{ReviewAttestation} (containing $pk_{\text{eph},j}, \rho_j, \sigma_{\text{ticket},j}, \text{body\_cid}, C_{\text{credit},j}$) with $sk_{\text{eph},j}$, and submits it via an anonymous relay/IPFS pubsub.
+\end{enumerate}
+Any verifier checks $\sigma_{\text{ticket},j}$ against the board-signed $pk_{\text{blind}}$ and verifies the review signature under $pk_{\text{eph},j}$, confirming the review originated from one of the $m$ board-invited referees for \emph{this exact submission} while keeping the reviewer anonymous within the $m$-pool even against the handling editor. (For lightweight journals trusting the handling editor, CAIRN supports \texttt{mode="ephem\_ed25519"}, where $\mathcal{B}$ directly signs $\mu_j$ with Ed25519.)
+
+\paragraph{Phase 3: Threshold Board Certification (RFC~9591 FROST) \& De-Anonymization.}
+To certify a manuscript (\texttt{ACCEPT}), reject it, or issue a formal \texttt{RETRACT} notice, at least $t$ of $n$ editorial board members (e.g., $t=3, n=5$ Area Chairs/Editors-in-Chief) run the two-round \textbf{FROST(Ed25519, SHA-512)} protocol~\cite{rfc9591} over the canonical \texttt{EditorialDecision} digest, yielding a single 64-byte standard Ed25519 signature under $\mathsf{PK}_{\mathcal{B}}$. Upon acceptance, the authors publish the non-blind camera-ready \texttt{ManuscriptRevision} (\texttt{parent = cid\_sub}) alongside a \texttt{DeAnonAttestation} revealing $(\text{author\_dids}, r_{\text{auth}})$ and signing with every author's \texttt{did:cairn} key, cryptographically proving that the named authors were the original blinded submitters. Because multiple independent overlay journals can publish \texttt{EditorialDecision} records pointing to the same \texttt{PaperBundle} CID, competing review communities can evaluate, replicate, or certify the same paper without duplicating a single byte of storage.
+
+\paragraph{Phase 4: Equivocation-Resistant Transparency Log (RFC~6962 / RFC~9162).}
+Every protocol attestation (\texttt{IdentityDoc}, \texttt{ManuscriptRevision}, \texttt{ReviewPoolAnnounce}, \texttt{ReviewAttestation}, \texttt{EditorialDecision}, \texttt{DeAnonAttestation}) is appended to one or more public, append-only Merkle Transparency Logs~\cite{rfc6962,rfc9162} using domain-separated SHA-256 hashing (\texttt{0x00} leaf prefix, \texttt{0x01} internal node prefix). Log operators periodically publish a \texttt{SignedTreeHead} (STH) cosigned by a witness quorum of consortium libraries that first verify an $O(\log N)$ RFC~6962 \emph{consistency proof} linking the previous STH to the new STH. Any reader verifies an $O(\log N)$ \emph{inclusion proof} ($\approx 800\text{ bytes}$ at $N = 2.5 \times 10^7$ records), making retroactive editing or split-view censorship publicly provable.
+
+\subsection{Layer 4: Curated Pinning Policies \& Stateless Multi-Gateway Failover}
+\label{sec:layer4}
+Most researchers will not run a local IPFS daemon or BitTorrent client to read a PDF. In CAIRN, P2P transport operates invisibly behind \textbf{stateless HTTPS web gateways} operated by universities, scientific societies, and open aggregators:
+\begin{itemize}
+    \item \textbf{Cryptographic Curated Pinning (Anti-Spam \& Copyright Firewall):} Each library cluster enforces a signed local \texttt{TrustPolicy} specifying: (1)~a curated set of trusted journal/society/institution public keys $\mathcal{K}_{\text{trust}}$ (including institutional preprint endorsement keys); (2)~a strict whitelist of permitted SPDX open licenses (\texttt{CC-BY-4.0}, \texttt{CC-BY-SA-4.0}, \texttt{CC0-1.0}, \texttt{MIT}, \texttt{Apache-2.0}); and (3)~per-artifact size quotas. Nodes \emph{never} blindly pin unvouched DHT bytes; an artifact enters the Consortium Pinning Ring if and only if it is referenced by a Transparency-Log-included attestation signed under $\mathcal{K}_{\text{trust}}$ \emph{and} carries a valid open license proof.
+    \item \textbf{Stateless Multi-Gateway Failover \& Client-Side Verification:} Gateways serve immutable artifacts at \texttt{GET /v1/cid/\{cid\}} with HTTP header \texttt{Cache-Control: public, max-age=31536000, immutable} and \texttt{ETag: "\{cid\}"}. A lightweight browser Service Worker or CLI client holds a list of $K$ independent university gateways ($K \ge 10$), races parallel requests (or instantaneously fails over on \texttt{503}/timeout), recomputes SHA-256 / CIDv1 over received bytes locally in WebAssembly, and verifies the FROST \texttt{EditorialDecision} signature and STH inclusion proof end-to-end---eliminating trust in any single gateway.
+\end{itemize}
+
+\begin{algorithm}[t]
+\caption{CAIRN End-to-End Double-Blind Submission, Blinded Review, \& FROST Certification}
+\label{alg:lifecycle}
+\begin{algorithmic}[1]
+\Require Blinded \texttt{PaperBundle} $\text{cid}_{\text{blind}}$, authors $\vec{D}_{\text{auth}}$, overlay journal board $\mathcal{B}$ with FROST key $\mathsf{PK}_{\mathcal{B}}$ ($t$-of-$n$), $m$ invited reviewers, Transparency Log $\mathcal{T}$
+\Ensure Log-included, threshold-certified, de-anonymized scholarly publication verifiable by any stateless client
+\State \textbf{Double-Blind Submission:} Authors draw $r_{\text{auth}} \stackrel{\$}{\leftarrow} \{0,1\}^{256}$, compute $C_{\text{auth}}$ (Eq.~\ref{eq:auth_commit}), publish \texttt{ManuscriptRevision} (\texttt{stage="blind\_sub"}) with root $\text{cid}_{\text{sub}}$, and append to $\mathcal{T}$.
+\State \textbf{Pool Initialization:} $\mathcal{B}$ generates fresh per-submission RSA-2048 keypair $(pk_{\text{blind}}, sk_{\text{blind}})$, signs \texttt{ReviewPoolAnnounce}$(\text{cid}_{\text{sub}}, pk_{\text{blind}}, m)$ under $\mathsf{PK}_{\mathcal{B}}$, and appends $\text{cid}_{\text{pool}}$ to $\mathcal{T}$.
+\For{each invited reviewer $j \in \{1, \dots, m\}$}
+    \State Reviewer $j$ generates ephemeral Ed25519 $(sk_{\text{eph},j}, pk_{\text{eph},j})$, executes RFC~9474 $\mathsf{Blind}(pk_{\text{blind}}, \mu_j) \to (\tilde{m}_j, r_j, \rho_j)$, and authenticates to $\mathcal{B}$.
+    \State $\mathcal{B}$ asserts invitee $j$ has not claimed a ticket, computes $\tilde{s}_j \leftarrow \mathsf{BlindSign}(sk_{\text{blind}}, \tilde{m}_j)$, and marks invitee $j$ claimed.
+    \State Reviewer $j$ unblinds $\sigma_{\text{ticket},j} \leftarrow \mathsf{Finalize}(pk_{\text{blind}}, \rho_j \| \mu_j, \tilde{s}_j, r_j)$, optionally computes $C_{\text{credit},j}$, signs \texttt{ReviewAttestation} with $sk_{\text{eph},j}$, and submits anonymously to $\mathcal{T}$.
+\EndFor
+\State $\mathcal{B}$ zeroizes $sk_{\text{blind}}$ after $m$ issuances or deadline expiry.
+\State \textbf{Threshold Decision:} At least $t$ board members verify all review tickets against $pk_{\text{blind}}$ and deduplicate by $pk_{\text{eph}}$, execute two-round RFC~9591 FROST signing over \texttt{EditorialDecision}$(\text{cid}_{\text{sub}}, \texttt{"ACCEPT"}, \vec{c}_{\text{rev}})$ under $\mathsf{PK}_{\mathcal{B}}$, and append $\text{cid}_{\text{dec}}$ to $\mathcal{T}$.
+\State \textbf{De-Anonymization \& Pinning:} Authors publish camera-ready \texttt{ManuscriptRevision} ($\text{parent}=\text{cid}_{\text{sub}}$, $\text{license\_spdx}\in\mathcal{L}_{\text{open}}$) and \texttt{DeAnonAttestation}$(\vec{D}_{\text{auth}}, r_{\text{auth}})$ signed by all author DIDs; $\mathcal{T}$ appends and emits witness-cosigned STH; Consortium Pinning Ring ingests $\text{cid}_{\text{cam}}$ per HRW Eq.~\eqref{eq:hrw}.
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[t]
+\caption{Consortium Pinning Ring HRW Placement \& Sequential PoR-Chain Audit}
+\label{alg:por}
+\begin{algorithmic}[1]
+\Require Curated artifact list $\mathcal{C}$, library registry $\mathcal{L}$, replication factor $R_{\text{rep}}=12$, epoch $e$, witness-cosigned STH root $R_e$, chain length $q=64$, latency cutoff $\Delta_{\text{por}} = 500\text{ ms}$
+\Ensure Verified local storage across active replicas; automatic repair of free-riding or failed nodes
+\State \textbf{Shard Assignment:} For each $c \in \mathcal{C}$, compute $w(c, u)$ via Eq.~\eqref{eq:hrw} for all $L_u \in \mathcal{L}$ and assign $c$ to top $R_{\text{rep}}$ libraries satisfying $\le 2/\text{ASN}$ and $\le 4/\text{country}$; each $L_u$ maintains sorted $16\text{ KiB}$ block index $\mathcal{I}_u$ ($|\mathcal{I}_u| = M_u$).
+\State \textbf{Challenge Dispatch:} Auditor $L_v$ draws $\text{nonce}_v \stackrel{\$}{\leftarrow} \{0,1\}^{256}$, computes $h_0 = \text{SHA-256}(\texttt{"CAIRN-POR-INIT-v1"} \| R_e \| e \| \text{pid}_u \| \text{nonce}_v)$, starts wall-clock timer $t_0$, and sends $(e, \text{nonce}_v)$ to $L_u$.
+\State \textbf{Prover Sequential Chain (on $L_u$):} For $i = 0 \dots q-1$: $\text{idx}_i \leftarrow \text{uint64\_be}(h_i[:8]) \bmod M_u$; read local $16\text{ KiB}$ block $B_i$ and Merkle inclusion path $\pi_i$ for $\mathcal{I}_u[\text{idx}_i]$; compute $h_{i+1}$ via Eq.~\eqref{eq:por_chain}. Return $\Pi = \{(B_i, \pi_i)\}_{i=0}^{q-1}$.
+\State \textbf{Stateless Audit Verification (on $L_v$):} Measure elapsed time $\Delta t = t_{\text{recv}} - t_0$. If $\Delta t > \Delta_{\text{por}}$, record \textsc{TimeoutFail}. Recompute $h_0$ and for $i = 0 \dots q-1$ assert: (i)~$\text{MerkleVerify}(B_i, \pi_i, \text{root}(\mathcal{I}_u[\text{idx}_i])) = \texttt{True}$, and (ii)~$h_{i+1}$ matches Eq.~\eqref{eq:por_chain}.
+\State \textbf{Repair Trigger:} If $L_u$ fails 2 consecutive epochs, mark $L_u$ degraded in signed witness gossip; HRW deterministically promotes the $(R_{\text{rep}}+1)$-th library to pull and pin affected CIDs from remaining honest peers.
+\end{algorithmic}
+\end{algorithm}
+
+\section{Formal Security Analysis}
+\label{sec:security}
+
+We summarize CAIRN's four principal security and availability guarantees below; complete formal proofs appear in Appendix~\ref{app:proofs}.
+
+\begin{theorem}[Artifact Integrity, Editorial Unforgeability, \& Board-Capture Resistance]
+Assuming SHA-256 is collision-resistant, Ed25519 satisfies strict SUF-CMA~\cite{brendel_ed25519_2021}, and RFC~9591 FROST($t,n$) is EUF-CMA secure against up to $t-1$ static corrupt signers in the Random Oracle Model~\cite{komlo_frost_2020,rfc9591}, no PPT adversary $\mathcal{M}$ controlling arbitrary Sybil identities and strictly fewer than $t$ editorial board members can: (i)~forge a valid \texttt{EditorialDecision} under $\mathsf{PK}_{\mathcal{B}}$; (ii)~substitute any byte of an accepted \texttt{PaperBundle} (PDF, LaTeX, or BEP-52 dataset) without invalidating its \texttt{CIDv1}; or (iii)~equivocate author attribution after a \texttt{blind\_sub} commitment $C_{\text{auth}}$ has been logged.
+\end{theorem}
+
+\begin{theorem}[Double-Blind $m$-Anonymity, Private Credit, \& Sybil-Review Immunity]
+In the Random Oracle Model, assuming SHA-256 is preimage- and collision-resistant and RFC~9474 \texttt{RSABSSA-SHA384-PSS-Randomized} satisfies blindness and one-more unforgeability (OMUF) under the RSA-OMUF assumption~\cite{rfc9474}:
+\begin{enumerate}
+    \item \emph{Author Blindness:} Prior to \texttt{DeAnonAttestation}, no PPT reviewer distinguishes between two candidate author lists $\vec{D}_0, \vec{D}_1$ given $C_{\text{auth}}$ with non-negligible advantage $\mathrm{Adv}_{\text{hide}}(\lambda) \le q_H / 2^{256}$ (where $q_H$ is the number of hash queries).
+    \item \emph{Reviewer $m$-Unlinkability:} Given $m$ honestly issued RFC~9474 blind tickets for $\text{cid}_{\text{sub}}$ and $m$ reviews submitted over an anonymous transport, even a curious editorial board holding $sk_{\text{blind}}$ cannot link a published \texttt{ReviewAttestation} to its issuing invitee better than random guessing ($1/m + \mathrm{negl}(\lambda)$), while any reviewer can later selectively prove authorship to a third party via $(C_{\text{credit}}, r_{\text{credit}})$.
+    \item \emph{Sybil-Review & Cross-Paper Replay Immunity:} No coalition of $k < m$ corrupt invitees and unbounded Sybil adversaries can produce more than $k$ distinct valid \texttt{ReviewAttestation} records for $\text{cid}_{\text{sub}}$, nor replay any ticket issued for $\text{cid}_{\text{sub}}$ onto any $\text{cid}'_{\text{sub}} \neq \text{cid}_{\text{sub}}$.
+\end{enumerate}
+\end{theorem}
+
+\begin{theorem}[Split-View Equivocation Detection, PoR-Chain Soundness, \& Corpus Durability]
+\label{thm:durability}
+Under SHA-256 collision resistance and witness-cosigned RFC~6962 STHs:
+\begin{enumerate}
+    \item \emph{Equivocation Detection:} Any log operator presenting two inconsistent STHs $(\text{STH}_1, \text{STH}_2)$ of sizes $N_1 \le N_2$ is caught deterministically upon gossip exchange between any two honest libraries via failure of the $O(\log N_2)$ RFC~6962 consistency proof.
+    \item \emph{Free-Rider & Proxy-Outsourcing Detection:} Any pinning library dropping fraction $\delta \in (0,1]$ of its assigned $16\text{ KiB}$ shard blocks fails a single epoch PoR-Chain audit of length $q$ with probability
+    \begin{equation}
+        P_{\mathrm{detect}}(\delta, q) \;\ge\; 1 - (1 - \delta)^q
+    \label{eq:por_detect}
+    \end{equation}
+    ($96.25\%$ per epoch / $99.995\%$ over 3 epochs at $\delta=5\%, q=64$; $99.88\%$ per epoch at $\delta=10\%$). Furthermore, any remote outsourcing node whose per-hop WAN RTT to honest peers satisfies $\tau_{\mathrm{rtt}} > \Delta_{\mathrm{por}}/q$ ($7.8\text{ ms}$ at $\Delta_{\mathrm{por}}=500\text{ ms}, q=64$) deterministically exceeds $\Delta_{\mathrm{por}}$ under Eq.~\eqref{eq:por_chain}.
+    \item \emph{Corpus Durability:} With HRW replication factor $R_{\mathrm{rep}} = 12$ across independent failure domains and per-repair-window permanent loss probability $p_w \le 0.05$ per node, the probability of losing a curated artifact within any single repair window is $p_w^{R_{\mathrm{rep}}} \le 2.44 \times 10^{-16}$ (annualized loss probability $\le 1.27 \times 10^{-14} \ll 10^{-12}$ over $52$ weekly repair windows).
+\end{enumerate}
+\end{theorem}
+
+\begin{proposition}[Stateless Gateway Availability \& Sybil Ingestion Quarantine]
+If a client queries $K$ independent university gateways whose individual DDoS/outage probability is $p_{\mathrm{down}} \in (0,1)$, the end-to-end resolution failure probability is $p_{\mathrm{down}}^K$ ($< 9.8 \times 10^{-4}$ even at $p_{\mathrm{down}}=0.5, K=10$), while client-side CIDv1 verification bounds content-tampering risk by SHA-256 second-preimage resistance ($2^{-256}$). Simultaneously, because pinning nodes ingest only CIDs referenced by valid $\mathcal{K}_{\mathrm{trust}}$-signed attestations, an adversary injecting $S \to \infty$ unvouched Sybil/AI-slop bundles onto the public IPFS DHT induces exactly \textbf{zero bytes} of consortium storage or index amplification.
+\end{proposition}
+
+\section{Self-Contained Reference Implementation (\texttt{cairn\_core.py})}
+\label{sec:code}
+Listing~\ref{lst:core} provides a complete, self-contained, directly runnable Python~3.11+ reference implementation of CAIRN's cryptographic core (dependencies: \texttt{cbor2>=5.6}, \texttt{cryptography>=42.0}). It implements strict DAG-CBOR encoding, \texttt{CIDv1} (\texttt{raw}/\texttt{dag-cbor}), BEP-52 $16\text{ KiB}$ SHA-256 Merkle trees with inclusion proofs, domain-separated Ed25519, RFC~9474 \texttt{RSABSSA-SHA384-PSS-Randomized} blind reviewer tickets (verifying directly with OpenSSL/Python \texttt{cryptography}), the RFC~6962/9162 Transparency Log with both inclusion and consistency proofs, the full \texttt{CAIRNVerifier}, and the \texttt{PoRChainAuditor}.
+
+\begin{lstlisting}[language=Python, caption={Self-contained Python~3.11+ reference implementation of CAIRN~v1 core cryptography, RFC~9474 blind tickets, RFC~6962 Transparency Log, and PoR-Chain verification (\texttt{cairn\_core.py}).}, label={lst:core}]
+"""cairn_core.py -- Normative CAIRN v1 Cryptographic Core & Verifier (Python 3.11+).
+Dependencies: pip install cbor2>=5.6 cryptography>=42.0
+"""
+from __future__ import annotations
+import base64, hashlib, math, os, struct, time
+from dataclasses import dataclass
+from typing import Any
+import cbor2
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
+
+CIDV1_RAW_PREFIX = b"\x01\x55\x12\x20"
+CIDV1_DAG_CBOR_PREFIX = b"\x01\x71\x12\x20"
+BLOCK_SIZE_16K = 16384
+OPEN_LICENSES = frozenset({"CC-BY-4.0", "CC-BY-SA-4.0", "CC0-1.0", "MIT", "Apache-2.0"})
+
+# --- 1. Strict IPLD DAG-CBOR, CIDv1, & BEP-52 16 KiB Merkle Trees ---
+@dataclass(frozen=True)
+class CID:
+    raw: bytes  # 36-byte binary CIDv1: <0x01><codec><0x12><0x20><sha256>
+
+    def to_str(self) -> str:
+        return "b" + base64.b32encode(self.raw).decode("ascii").lower().rstrip("=")
+
+    @staticmethod
+    def from_str(s: str) -> "CID":
+        if not s.startswith("b"):
+            raise ValueError("CAIRN CIDv1 must use base32lower multibase 'b'")
+        b32 = s[1:].upper()
+        pad = "=" * ((8 - len(b32) % 8) % 8)
+        raw = base64.b32decode(b32 + pad)
+        if len(raw) != 36 or raw[0] != 0x01 or raw[2:4] != b"\x12\x20":
+            raise ValueError("Invalid CIDv1 header")
+        return CID(raw)
+
+    def to_cbor_tag(self) -> cbor2.CBORTag:
+        return cbor2.CBORTag(42, b"\x00" + self.raw)
+
+def _validate_dag_cbor_obj(obj: Any) -> Any:
+    if isinstance(obj, float):
+        raise TypeError("Floats are forbidden in strict CAIRN DAG-CBOR")
+    if isinstance(obj, CID):
+        return obj.to_cbor_tag()
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if not isinstance(k, str):
+                raise TypeError("DAG-CBOR map keys must be UTF-8 strings")
+            if v is None:
+                raise ValueError(f"Omit absent field '{k}' instead of serializing null")
+            out[k] = _validate_dag_cbor_obj(v)
+        return out
+    if isinstance(obj, (list, tuple)):
+        return [_validate_dag_cbor_obj(x) for x in obj]
+    return obj
+
+def dag_cbor_encode(obj: Any) -> bytes:
+    """RFC 8949 core deterministic CBOR (length-first UTF-8 key sort) + Tag 42 CIDs."""
+    return cbor2.dumps(_validate_dag_cbor_obj(obj), canonical=True)
+
+def cid_from_dag_cbor(obj: Any) -> tuple[CID, bytes]:
+    raw = dag_cbor_encode(obj)
+    return CID(CIDV1_DAG_CBOR_PREFIX + hashlib.sha256(raw).digest()), raw
+
+def cid_from_raw(data: bytes) -> CID:
+    return CID(CIDV1_RAW_PREFIX + hashlib.sha256(data).digest())
+
+def bep52_merkle_tree(data: bytes) -> tuple[bytes, list[bytes], list[list[bytes]]]:
+    """Exact BitTorrent v2 (BEP 52) 16 KiB SHA-256 Merkle tree (zero-hash padded)."""
+    if not data:
+        return b"\x00" * 32, [], []
+    chunks = [data[i : i + BLOCK_SIZE_16K] for i in range(0, len(data), BLOCK_SIZE_16K)]
+    leaves = [hashlib.sha256(c).digest() for c in chunks]
+    if len(leaves) == 1:
+        return leaves[0], chunks, [leaves]
+    target = 1 << (len(leaves) - 1).bit_length()
+    cur = leaves + [b"\x00" * 32] * (target - len(leaves))
+    levels = [cur]
+    while len(cur) > 1:
+        cur = [hashlib.sha256(cur[i] + cur[i + 1]).digest() for i in range(0, len(cur), 2)]
+        levels.append(cur)
+    return levels[-1][0], chunks, levels
+
+def bep52_prove(levels: list[list[bytes]], leaf_idx: int) -> list[tuple[str, bytes]]:
+    proof, pos = [], leaf_idx
+    for lvl in levels[:-1]:
+        proof.append(("R", lvl[pos + 1]) if pos % 2 == 0 else ("L", lvl[pos - 1]))
+        pos //= 2
+    return proof
+
+def bep52_verify(block: bytes, proof: list[tuple[str, bytes]], expected_root: bytes) -> bool:
+    cur = hashlib.sha256(block).digest()
+    for side, sib in proof:
+        cur = hashlib.sha256((cur + sib) if side == "R" else (sib + cur)).digest()
+    return cur == expected_root
+
+# --- 2. Domain-Separated Ed25519 & Self-Certifying DIDs ---
+def sign_record(sk: ed25519.Ed25519PrivateKey, dst: str, payload: dict) -> bytes:
+    digest = hashlib.sha256(dag_cbor_encode(payload)).digest()
+    return sk.sign(dst.encode("ascii") + b"\x00" + digest)
+
+def verify_record(pk_bytes: bytes, dst: str, payload: dict, sig: bytes) -> bool:
+    if len(pk_bytes) != 32 or len(sig) != 64:
+        return False
+    # Reject non-canonical Ed25519 scalar S >= L per strict RFC 8032 / Brendel et al.
+    L = (1 << 252) + 27742317777372353535851937790883648493
+    if int.from_bytes(sig[32:], "little") >= L:
+        return False
+    try:
+        pk = ed25519.Ed25519PublicKey.from_public_bytes(pk_bytes)
+        digest = hashlib.sha256(dag_cbor_encode(payload)).digest()
+        pk.verify(sig, dst.encode("ascii") + b"\x00" + digest)
+        return True
+    except Exception:
+        return False
+
+def derive_did(genesis_identity_cid: CID) -> str:
+    h = hashlib.sha256(genesis_identity_cid.raw).digest()[:20]
+    return "did:cairn:" + base64.b32encode(h).decode("ascii").lower().rstrip("=")
+
+# --- 3. RFC 9474 RSABSSA-SHA384-PSS-Randomized Blind Reviewer Tickets ---
+def _mgf1_sha384(seed: bytes, length: int) -> bytes:
+    out, counter = bytearray(), 0
+    while len(out) < length:
+        out.extend(hashlib.sha384(seed + struct.pack(">I", counter)).digest())
+        counter += 1
+    return bytes(out[:length])
+
+def _emsa_pss_encode_sha384(msg: bytes, em_bits: int, salt_len: int = 48) -> bytes:
+    em_len, h_len = (em_bits + 7) // 8, 48
+    m_hash = hashlib.sha384(msg).digest()
+    salt = os.urandom(salt_len)
+    h = hashlib.sha384(b"\x00" * 8 + m_hash + salt).digest()
+    db = b"\x00" * (em_len - salt_len - h_len - 2) + b"\x01" + salt
+    mask = _mgf1_sha384(h, em_len - h_len - 1)
+    masked_db = bytearray(a ^ b for a, b in zip(db, mask))
+    masked_db[0] &= 0xFF >> (8 * em_len - em_bits)
+    return bytes(masked_db) + h + b"\xbc"
+
+class RSABlindTicketAuthority:
+    """RFC 9474 RSABSSA-SHA384-PSS-Randomized per-submission blind ticket issuer."""
+    def __init__(self, key_size: int = 2048):
+        self.sk = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
+        self.pk = self.sk.public_key()
+        self.claimed_invitees: set[str] = set()
+
+    def pk_der(self) -> bytes:
+        return self.pk.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+
+    @staticmethod
+    def blind_request(pk_der: bytes, msg: bytes) -> tuple[bytes, int, bytes]:
+        pk = serialization.load_der_public_key(pk_der)
+        nums = pk.public_numbers()
+        n, e, k_len = nums.n, nums.e, (pk.key_size + 7) // 8
+        prefix = os.urandom(32)
+        em = _emsa_pss_encode_sha384(prefix + msg, pk.key_size - 1, salt_len=48)
+        m = int.from_bytes(em, "big")
+        if math.gcd(m, n) != 1:
+            raise ValueError("Non-coprime message representative")
+        while True:
+            r = int.from_bytes(os.urandom(k_len), "big") % n
+            if 1 < r < n and math.gcd(r, n) == 1:
+                break
+        blinded = ((m * pow(r, e, n)) % n).to_bytes(k_len, "big")
+        return blinded, pow(r, -1, n), prefix
+
+    def blind_sign(self, invitee_id: str, blinded_msg: bytes, max_pool: int) -> bytes:
+        if invitee_id in self.claimed_invitees or len(self.claimed_invitees) >= max_pool:
+            raise PermissionError("Invitee already claimed ticket or pool exhausted")
+        nums = self.sk.private_numbers()
+        n, d, k_len = nums.public_numbers.n, nums.d, (self.sk.key_size + 7) // 8
+        self.claimed_invitees.add(invitee_id)
+        return pow(int.from_bytes(blinded_msg, "big"), d, n).to_bytes(k_len, "big")
+
+    @staticmethod
+    def finalize(pk_der: bytes, msg: bytes, prefix: bytes, blind_sig: bytes, r_inv: int) -> bytes:
+        pk = serialization.load_der_public_key(pk_der)
+        n, k_len = pk.public_numbers().n, (pk.key_size + 7) // 8
+        sig = ((int.from_bytes(blind_sig, "big") * r_inv) % n).to_bytes(k_len, "big")
+        if not RSABlindTicketAuthority.verify_ticket(pk_der, msg, prefix, sig):
+            raise ValueError("Unblinded RFC 9474 ticket failed PSS verification")
+        return sig
+
+    @staticmethod
+    def verify_ticket(pk_der: bytes, msg: bytes, prefix: bytes, sig: bytes) -> bool:
+        try:
+            pk = serialization.load_der_public_key(pk_der)
+            pk.verify(
+                sig, prefix + msg,
+                padding.PSS(mgf=padding.MGF1(hashes.SHA384()), salt_length=48),
+                hashes.SHA384(),
+            )
+            return True
+        except Exception:
+            return False
+
+# --- 4. RFC 6962 / RFC 9162 Append-Only Merkle Transparency Log ---
+def _h_leaf(d: bytes) -> bytes:
+    return hashlib.sha256(b"\x00" + d).digest()
+
+def _h_node(l: bytes, r: bytes) -> bytes:
+    return hashlib.sha256(b"\x01" + l + r).digest()
+
+def _mth(leaves: list[bytes]) -> bytes:
+    n = len(leaves)
+    if n == 0: return hashlib.sha256(b"").digest()
+    if n == 1: return _h_leaf(leaves[0])
+    k = 1 << ((n - 1).bit_length() - 1)
+    return _h_node(_mth(leaves[:k]), _mth(leaves[k:]))
+
+class TransparencyLog:
+    """RFC 6962 / RFC 9162 domain-separated Merkle log with inclusion & consistency proofs."""
+    def __init__(self, log_id: str, sk: ed25519.Ed25519PrivateKey):
+        self.log_id, self.sk, self.leaves = log_id, sk, []
+
+    def append(self, leaf_bytes: bytes) -> int:
+        self.leaves.append(leaf_bytes)
+        return len(self.leaves) - 1
+
+    def signed_tree_head(self) -> dict:
+        n, ts, root = len(self.leaves), int(time.time()), _mth(self.leaves)
+        pre = b"CAIRN-STH-v1\x00" + struct.pack(">QQ", n, ts) + root
+        return {"v": 1, "log_id": self.log_id, "tree_size": n, "ts": ts,
+                "root_hash": root, "sig": self.sk.sign(pre)}
+
+    def inclusion_proof(self, idx: int, tree_size: int | None = None) -> list[bytes]:
+        n = len(self.leaves) if tree_size is None else tree_size
+        def _path(m: int, sub: list[bytes]) -> list[bytes]:
+            if len(sub) == 1: return []
+            k = 1 << ((len(sub) - 1).bit_length() - 1)
+            return (_path(m, sub[:k]) + [_mth(sub[k:])]) if m < k else (_path(m - k, sub[k:]) + [_mth(sub[:k])])
+        return _path(idx, self.leaves[:n])
+
+    def consistency_proof(self, first: int, second: int) -> list[bytes]:
+        def _sub(m: int, sub: list[bytes], complete: bool) -> list[bytes]:
+            if m == len(sub): return [] if complete else [_mth(sub)]
+            k = 1 << ((len(sub) - 1).bit_length() - 1)
+            return (_sub(m, sub[:k], complete) + [_mth(sub[k:])]) if m <= k else (_sub(m - k, sub[k:], False) + [_mth(sub[:k])])
+        return [] if first == second else _sub(first, self.leaves[:second], True)
+
+    @staticmethod
+    def verify_inclusion(leaf: bytes, idx: int, size: int, proof: list[bytes], root: bytes) -> bool:
+        fn, sn, r = idx, size - 1, _h_leaf(leaf)
+        for p in proof:
+            if sn == 0: return False
+            if (fn & 1) == 1 or fn == sn:
+                r = _h_node(p, r)
+                while fn != 0 and (fn & 1) == 0: fn >>= 1; sn >>= 1
+            else:
+                r = _h_node(r, p)
+            fn >>= 1; sn >>= 1
+        return sn == 0 and r == root
+
+    @staticmethod
+    def verify_consistency(first: int, second: int, h1: bytes, h2: bytes, proof: list[bytes]) -> bool:
+        if first == second: return h1 == h2 and not proof
+        if first == 0 or first > second or not proof: return False
+        fn, sn = first - 1, second - 1
+        while (fn & 1) == 1: fn >>= 1; sn >>= 1
+        is_pow2 = (first & (first - 1)) == 0
+        fr, sr, start = (h1, h1, 0) if is_pow2 else (proof[0], proof[0], 1)
+        for c in proof[start:]:
+            if sn == 0: return False
+            if (fn & 1) == 1 or fn == sn:
+                fr, sr = _h_node(c, fr), _h_node(c, sr)
+                while fn != 0 and (fn & 1) == 0: fn >>= 1; sn >>= 1
+            else:
+                sr = _h_node(sr, c)
+            fn >>= 1; sn >>= 1
+        return sn == 0 and fr == h1 and sr == h2
+
+# --- 5. Double-Blind Commitments, Lifecycle Verifier, & PoR-Chain Auditor ---
+def author_commitment(blind_cid: CID, author_dids: list[str], salt: bytes) -> bytes:
+    return hashlib.sha256(
+        b"CAIRN-AUTH-COMMIT-v1\x00" + blind_cid.raw + dag_cbor_encode(author_dids) + salt
+    ).digest()
+
+def ticket_message(journal_did: str, submission_cid: CID, pk_eph: bytes) -> bytes:
+    return b"CAIRN-TICKET-v1\x00" + journal_did.encode("utf-8") + submission_cid.raw + pk_eph
+
+def verify_review_attestation(pool: dict, review: dict, journal_pk: bytes) -> tuple[bool, str]:
+    pool_body = {k: v for k, v in pool.items() if k != "sig"}
+    if not verify_record(journal_pk, "CAIRN-POOL-v1", pool_body, pool["sig"]):
+        return False, "REJECT: Invalid ReviewPoolAnnounce board signature"
+    rev_body = {k: v for k, v in review.items() if k != "sig"}
+    if not verify_record(review["pk_eph"], "CAIRN-REVIEW-v1", rev_body, review["sig"]):
+        return False, "REJECT: Invalid ephemeral reviewer signature"
+    msg = ticket_message(pool["journal_did"], review["submission_cid"], review["pk_eph"])
+    if pool["mode"] == "blind_rsa":
+        ok = RSABlindTicketAuthority.verify_ticket(
+            pool["pk_blind_der"], msg, review["ticket_prefix"], review["ticket_sig"]
+        )
+        return (True, "PASS_BLIND_RSA") if ok else (False, "REJECT: Invalid RFC 9474 blind ticket")
+    return (False, "REJECT: Unsupported pool mode")
+
+def verify_por_chain(
+    sth_root: bytes, epoch: int, peer_id: str, nonce: bytes,
+    block_roots: list[bytes], transcript: list[tuple[bytes, list[tuple[str, bytes]]]],
+    elapsed_ms: float, max_ms: float = 500.0
+) -> tuple[bool, str]:
+    if elapsed_ms > max_ms:
+        return False, f"REJECT: PoR timeout {elapsed_ms:.1f}ms > {max_ms:.1f}ms (possible proxy)"
+    m_u = len(block_roots)
+    h = hashlib.sha256(
+        b"CAIRN-POR-INIT-v1\x00" + sth_root + struct.pack(">Q", epoch) + peer_id.encode() + nonce
+    ).digest()
+    for step, (blk, proof) in enumerate(transcript):
+        idx = struct.unpack(">Q", h[:8])[0] % m_u
+        if not bep52_verify(blk, proof, block_roots[idx]):
+            return False, f"REJECT: Merkle inclusion failed at step {step} (idx={idx})"
+        h = hashlib.sha256(b"CAIRN-POR-STEP-v1\x00" + h + blk).digest()
+    return True, f"PASS_POR_CHAIN (q={len(transcript)}, {elapsed_ms:.1f}ms)"
+\end{lstlisting}
+
+\section{Systems Scaling, Economics, and Institutional Footprint}
+\label{sec:econ}
+To evaluate practical viability at global scientific scale, we model two workload envelopes across a consortium of $N_{\text{lib}} = 500$ university libraries ($R_{\text{rep}} = 12$ replicas/artifact): (1)~global scholarly literature ($\approx 5 \times 10^6$ papers/year at $5\text{ MB}$ average \texttt{PaperBundle} = $25\text{ TB/yr}$ raw); and (2)~large open datasets and ML checkpoints ($250\text{ TB/yr}$ raw distributed via BEP-52 BitTorrent~v2).
+
+\begin{table}[!ht]
+\centering
+\caption{Architectural, cryptographic, and economic comparison across scholarly publishing models ($N_{\text{lib}} = 500$ university libraries, $R_{\text{rep}} = 12$, $5\text{M}$ papers/yr).}
+\label{tab:arch_comp}
+\vspace{4pt}
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}Lccccc@{}}
+\toprule
+\textbf{Publishing Architecture} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Annual Cost}\\\textbf{/ University}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Outage Prob.}\\\textbf{(50\% DDoS)}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Double-Blind}\\\textbf{+ Verifiable?}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Sybil / AI-Slop}\\\textbf{Quarantine}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Copyright}\\\textbf{Lawful?}\end{tabular} \\
+\midrule
+Commercial Publishers (Elsevier/Springer) & $\$1\text{M}\text{--}\$10\text{M}$ & $50\%$ (SPOF) & Opaque (trust) & Editorial gate & Yes (lock-in) \\
+Centralized Preprint (arXiv + Overlay) & $\$5\text{k}\text{--}\$50\text{k}$ & $50\%$ (SPOF) & Partial & Moderation & Yes \\
+Naive Uncurated IPFS + Signed JSON & $\$3\text{k}$ (bloat) & $<0.1\%$ & No (doxxes) & \textbf{None (flood)} & Risky \\
+\textbf{CAIRN Consortium Ring ($R_{\text{rep}}=12$)} & \textbf{$<\$1{,}500$} & \textbf{$<0.1\%$ ($K{=}10$)} & \textbf{Yes (RFC 9474/9591)} & \textbf{Zero-byte (Curated)} & \textbf{Yes (RRS)} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[!ht]
+\centering
+\caption{Global CAIRN corpus storage, Transparency Log, and PoR-Chain bandwidth scaling across $N_{\text{lib}} = 500$ university libraries ($R_{\text{rep}} = 12$, $q = 64$ daily PoR-Chain blocks at $16\text{ KiB}$).}
+\label{tab:scaling}
+\vspace{4pt}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\textwidth}{@{}Lccccc@{}}
+\toprule
+\textbf{Corpus Scope (Annual Ingestion)} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Global Raw}\\\textbf{Data / Yr}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Per-Library}\\\textbf{Shard / Yr}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{10-Yr Log}\\\textbf{RAM / Proof}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Daily PoR}\\\textbf{Traffic / Node}\end{tabular} &
+\begin{tabular}[b]{@{}c@{}}\textbf{Amortized Rack}\\\textbf{Cost / Library}\end{tabular} \\
+\midrule
+CS / Crypto / Math ($400\text{k}$ papers/yr) & $2.0\text{ TB}$ & $48\text{ GB}$ & $1.3\text{ GB}$ / $672\text{ B}$ & $1.0\text{ MiB}$ & $\sim \$350/\text{yr}$ \\
+All Global STM ($5\text{M}$ papers/yr) & $25.0\text{ TB}$ & $600\text{ GB}$ & $16.0\text{ GB}$ / $800\text{ B}$ & $1.0\text{ MiB}$ & $\sim \$900/\text{yr}$ \\
+\textbf{Global STM + Datasets ($250\text{ TB}$ BEP-52)} & $\mathbf{275.0\text{ TB}}$ & $\mathbf{6.6\text{ TB}}$ & $\mathbf{16.0\text{ GB}}$ / $\mathbf{800\text{ B}}$ & $\mathbf{1.0\text{ MiB}}$ & $\mathbf{\sim \$1{,}450/\text{yr}}$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:scaling} demonstrates the decisive economic asymmetry: even storing \emph{all} global scientific papers plus $250\text{ TB/yr}$ of large open datasets at $12\times$ jurisdictional redundancy requires only **$6.6\text{ TB/yr}$ per library** (easily served by a single commodity 1U server with RAID-Z2 storage and an NVMe PoR hot-index cache costing $<\$1{,}450/\text{yr}$ amortized over 5 years---roughly $0.05\%$ of a single research university's commercial journal subscription budget). Meanwhile, ten years of global Transparency Log attestations ($2.5 \times 10^8$ leaves) consume only $16\text{ GB}$ of Merkle state with $800$-byte inclusion and consistency proofs.
+
+\section{Overcoming Non-Technical Moats: Copyright, Prestige, and Adoption}
+\label{sec:policy}
+Technical superiority alone does not displace commercial publishers; three institutional moats must be dismantled alongside protocol deployment:
+
+\begin{enumerate}
+    \item \textbf{Eliminating Copyright Lock-In via Cryptographic Rights Retention:} Shadow libraries like Sci-Hub remain unlawful because commercial publishers require exclusive copyright transfer. CAIRN embeds a machine-verifiable \texttt{license\_spdx} field and optional \texttt{rrs\_statement} inside every \texttt{ManuscriptRevision} and enforces an explicit open-license check inside every library's \texttt{TrustPolicy} prior to pinning. Coupled with funder and institutional \textbf{Rights Retention Policies} (e.g., cOAlition~S~\cite{coalition_s_rrs}, applying \texttt{CC-BY-4.0} to all Author Accepted Manuscripts prior to journal submission), university libraries can lawfully pin and mirror every funded manuscript on publication day with zero copyright infringement risk.
+    \item \textbf{Breaking the Prestige \& Tenure Trap:} Early-career researchers submit to paywalled journals because hiring and tenure committees reward legacy brand signals. CAIRN accelerates the transition modeled by \emph{Discrete Analysis}~\cite{gowers_discrete_2015}, \emph{JMLR}, and \emph{TMLR}: senior editorial boards spin up zero-hosting overlay journals backed by FROST threshold keys $\mathsf{PK}_{\mathcal{B}}$, mint CrossRef/DataCite DOIs resolving directly to CAIRN multi-gateway URLs (\texttt{https://gw.univ.edu/v1/cid/\{cid\}}), and allow referees to claim verifiable private service credit for tenure dossiers by selectively revealing $(C_{\text{credit}}, r_{\text{credit}})$ to department chairs.
+    \item \textbf{Defeating Sybil AI-Slop Without Centralized Gatekeepers:} Rather than relying on a single monopoly arbiter, CAIRN pushes curation to Layer~3 and Layer~4: anyone can publish bytes locally, but consortium pinning clusters and discovery indices (OpenAlex, university library portals) ingest and surface only CIDs vouched for by human editorial boards or institutional endorsement keys in $\mathcal{K}_{\text{trust}}$. Because multiple independent overlay journals can certify the exact same \texttt{PaperBundle} CID, disciplinary communities retain sovereign control over quality standards while sharing one universal, outage-proof storage fabric.
+\end{enumerate}
+
+\begin{thebibliography}{18}
+\bibitem{benet_ipfs_2014}
+J.~Benet.
+\newblock IPFS -- Content Addressed, Versioned, P2P File System.
+\newblock \emph{arXiv:1407.3561}, 2014.
+
+\bibitem{bep52}
+A.~Norberg and B.~Cohen.
+\newblock The BitTorrent Protocol Specification v2 (BEP~52).
+\newblock \emph{BitTorrent Enhancement Proposals}, 2017.
+
+\bibitem{lo_academic_torrents_2016}
+J.~P. Cohen and H.~Z. Lo.
+\newblock Academic Torrents: A Community-Maintained Distributed Repository.
+\newblock In \emph{XSEDE}, 2014 / \emph{D-Lib Magazine}, 2016.
+
+\bibitem{gowers_discrete_2015}
+W.~T. Gowers.
+\newblock Discrete Analysis -- an arXiv overlay journal.
+\newblock \emph{Gowers's Weblog}, September 2015.
+
+\bibitem{ball_nature_2015}
+P.~Ball.
+\newblock Leading mathematician launches arXiv `overlay' journal.
+\newblock \emph{Nature}, 526:146, 2015.
+
+\bibitem{rfc8949}
+C.~Bormann and P.~Hoffman.
+\newblock Concise Binary Object Representation (CBOR).
+\newblock \emph{IETF RFC~8949}, December 2020.
+
+\bibitem{rfc8032}
+S.~Josefsson and I.~Liusvaara.
+\newblock Edwards-Curve Digital Signature Algorithm (EdDSA).
+\newblock \emph{IETF RFC~8032}, January 2017.
+
+\bibitem{brendel_ed25519_2021}
+J.~Brendel, C.~Cremers, D.~Jackson, and M.~Zhao.
+\newblock The Provable Security of Ed25519: Theory and Practice.
+\newblock In \emph{IEEE Symposium on Security and Privacy (S\&P)}, 2021.
+
+\bibitem{rfc9474}
+F.~Denis, F.~Jacobs, and C.~A. Wood.
+\newblock RSA Blind Signatures (\texttt{RSABSSA-SHA384-PSS-Randomized}).
+\newblock \emph{IETF RFC~9474}, October 2023.
+
+\bibitem{komlo_frost_2020}
+C.~Komlo and I.~Goldberg.
+\newblock FROST: Flexible Round-Optimized Schnorr Threshold Signatures.
+\newblock In \emph{Selected Areas in Cryptography (SAC)}, 2020.
+
+\bibitem{rfc9591}
+D.~Connolly, C.~Komlo, I.~Goldberg, and C.~A. Wood.
+\newblock The Flexible Round-Optimized Schnorr Threshold (FROST) Protocol for Two-Round Schnorr Signatures.
+\newblock \emph{IETF RFC~9591}, June 2024.
+
+\bibitem{rfc6962}
+B.~Laurie, A.~Langley, and E.~Kasper.
+\newblock Certificate Transparency.
+\newblock \emph{IETF RFC~6962}, June 2013.
+
+\bibitem{rfc9162}
+B.~Laurie, E.~Messeri, and R.~Stradling.
+\newblock Certificate Transparency Version 2.0.
+\newblock \emph{IETF RFC~9162}, December 2021.
+
+\bibitem{juels_por_2007}
+A.~Juels and B.~S. Kaliski~Jr.
+\newblock PORs: Proofs of Retrievability for Large Files.
+\newblock In \emph{ACM CCS}, 2007.
+
+\bibitem{w3c_did_2022}
+M.~Sporny, D.~Longley, M.~Sabadello, D.~Reed, O.~Steele, and C.~Allen.
+\newblock Decentralized Identifiers (DIDs) v1.0.
+\newblock \emph{W3C Recommendation}, July 2022.
+
+\bibitem{coalition_s_rrs}
+cOAlition~S.
+\newblock Plan~S Rights Retention Strategy (RRS) Policy Guidance.
+\newblock \emph{Science Europe}, 2021--2025.
+
+\bibitem{priem_openalex_2022}
+J.~Priem, H.~Piwowar, and R.~Orr.
+\newblock OpenAlex: A fully-open index of scholarly works, authors, venues, institutions, and concepts.
+\newblock \emph{arXiv:2205.01833}, 2022.
+
+\bibitem{thaler_hrw_1998}
+D.~G. Thaler and C.~V. Ravishankar.
+\newblock Using Name-Based Mappings to Increase Hit Rates (Highest Random Weight Hashing).
+\newblock \emph{IEEE/ACM Transactions on Networking}, 6(1):1--14, 1998.
+\end{thebibliography}
+
+\clearpage
+\appendix
+
+\section{Formal Proofs of Main Security and Durability Theorems}
+\label{app:proofs}
+
+\begin{proof}[Proof of Theorem~1 (Artifact Integrity, Editorial Unforgeability, \& Board-Capture Resistance)]
+We address each claim by standard reduction:
+\begin{enumerate}
+    \item \emph{Editorial Unforgeability:} Suppose PPT adversary $\mathcal{M}$ controlling $t' < t$ board shares outputs a valid \texttt{EditorialDecision} record $D^*$ not produced by an honest quorum of $\ge t$ members under $\mathsf{PK}_{\mathcal{B}}$. By strict DAG-CBOR determinism (RFC~8949~\S4.2.1) and unique domain separation tag \texttt{CAIRN-DECISION-v1} (Table~\ref{tab:dst}), the signed message digest $\delta^* = \texttt{CAIRN-DECISION-v1} \| \texttt{0x00} \| \text{SHA-256}(\text{DAG-CBOR}(D^* \setminus \{\texttt{sig}\}))$ collides with an honestly signed board record only if $\mathcal{M}$ finds a SHA-256 collision (probability $\le \mathrm{Adv}^{\text{CR}}_{\text{SHA-256}}(\lambda)$). Otherwise $\delta^*$ is fresh, so $\mathcal{M}$ directly breaks EUF-CMA security of RFC~9591 FROST($t,n$) against $t-1$ static corruptions~\cite{komlo_frost_2020,rfc9591}.
+    \item \emph{Artifact Integrity:} Every leaf chunk ($16\text{ KiB}$) of a \texttt{PaperBundle} PDF or BEP-52 dataset is committed via a SHA-256 Merkle root embedded inside \texttt{PaperBundle}, whose SHA-256 \texttt{CIDv1} is embedded inside \texttt{ManuscriptRevision}, which in turn is referenced by \texttt{EditorialDecision}. Modifying any single bit of any artifact while preserving the certified \texttt{submission\_cid} requires exhibiting a SHA-256 collision at some internal node or leaf of the IPLD/BEP-52 tree, bounded by $\mathrm{Adv}^{\text{CR}}_{\text{SHA-256}}(\lambda)$.
+    \item \emph{Non-Equivocating Authorship:} Opening $C_{\text{auth}}$ in Eq.~\eqref{eq:auth_commit} to two distinct author lists $(\vec{D}_1, r_1) \neq (\vec{D}_2, r_2)$ for the same $\text{cid}_{\text{blind}}$ directly exhibits a SHA-256 collision, since $\text{DAG-CBOR}(\vec{D})$ is injective over lists of UTF-8 strings.
+\end{enumerate}
+\end{proof}
+
+\begin{proof}[Proof of Theorem~2 (Double-Blind $m$-Anonymity, Private Credit, \& Sybil-Review Immunity)]
+\begin{enumerate}
+    \item \emph{Author Blindness:} Because $r_{\text{auth}} \stackrel{\$}{\leftarrow} \{0,1\}^{256}$ has $256$ bits of min-entropy and is never revealed prior to \texttt{DeAnonAttestation}, in the Random Oracle Model a PPT adversary making $q_H$ queries to SHA-256 queries the preimage containing $r_{\text{auth}}$ with probability at most $q_H / 2^{256}$; conditioned on not querying $r_{\text{auth}}$, $C_{\text{auth}}$ is uniformly distributed over $\{0,1\}^{256}$ and statistically independent of $\vec{D}_{\text{auth}}$.
+    \item \emph{Reviewer $m$-Unlinkability:} Each invited reviewer $j \in \{1,\dots,m\}$ blinds $\rho_j \| \mu_j$ using RFC~9474 \texttt{RSABSSA-SHA384-PSS-Randomized} with fresh uniform blinding factor $r_j \in \mathbb{Z}_N^*$ and fresh 32-byte random prefix $\rho_j$. By the blindness property of RFC~9474~\cite{rfc9474}, for any adversarial signer holding $sk_{\text{blind}}$, the view of the $m$ blinded requests $\{\tilde{m}_1, \dots, \tilde{m}_m\}$ is computationally (and, for well-formed RSA moduli, statistically) independent of the permutation mapping invitees to the $m$ unblinded tuples $\{(\rho_{\pi(j)}, \mu_{\pi(j)}, \sigma_{\text{ticket},\pi(j)})\}_{j=1}^m$. Because each $pk_{\text{eph},j}$ is freshly generated and reviews are broadcast via an anonymous relay, no board member links any review to its invitee with probability exceeding $1/m + \mathrm{negl}(\lambda)$. Similarly, $C_{\text{credit},j}$ hides $\text{did}_j$ with $256$-bit random salt $r_{\text{credit},j}$ until privately opened by reviewer $j$.
+    \item \emph{Sybil-Review & Cross-Paper Replay Immunity:} An honest board issues at most one blind signature per invitee under the per-submission key $pk_{\text{blind}}$ bound inside \texttt{ReviewPoolAnnounce}. Producing $k+1$ valid \texttt{ReviewAttestation} records with distinct ephemeral keys $pk_{\text{eph}}$ (the deduplication key) from at most $k$ blind-signing queries directly violates the RSA One-More Unforgeability (OMUF) security of RFC~9474~\cite{rfc9474}. Moreover, because each submission uses an independent fresh RSA keypair $pk_{\text{blind}}$ \emph{and} embeds $\text{submission\_cid}$ inside $\mu_j$, a valid ticket for $\text{cid}_{\text{sub}}$ fails verification against any other submission $\text{cid}'_{\text{sub}} \neq \text{cid}_{\text{sub}}$.
+\end{enumerate}
+\end{proof}
+
+\begin{proof}[Proof of Theorem~3 (Split-View Equivocation, PoR-Chain Soundness, \& Corpus Durability)]
+\begin{enumerate}
+    \item \emph{Equivocation Detection:} Suppose a malicious log serves two STHs $(\text{STH}_1, \text{STH}_2)$ with $N_1 \le N_2$ whose underlying leaf sequences disagree on any index $i < N_1$. When any two honest libraries exchange STHs via witness gossip and verify the RFC~6962 consistency proof $\pi_{\text{cons}}$, accepting $\pi_{\text{cons}}$ requires reconstructing both $\text{MTH}(D_1[0:N_1])$ and $\text{MTH}(D_2[0:N_2])$ from the same prefix subtree hashes. By collision resistance of domain-separated SHA-256 (\texttt{0x00}/\texttt{0x01}), any leaf discrepancy at $i < N_1$ causes \texttt{verify\_consistency} to return \texttt{False} deterministically.
+    \item \emph{Free-Rider & Outsourcing Detection:} In Algorithm~\ref{alg:por}, each step $i \in \{0,\dots,q-1\}$ selects $\text{idx}_i = \text{uint64\_be}(h_i[:8]) \bmod M_u$ where $h_i$ is the output of SHA-256 over the previous block $B_{i-1}$ and fresh challenger nonce $\text{nonce}_v$. In the Random Oracle Model, $\{\text{idx}_i\}$ are uniformly distributed over $[0, M_u)$ and unpredictable prior to possessing $B_{i-1}$. If a dishonest node $L_u$ deletes a fraction $\delta$ of its $M_u$ local blocks, the probability it holds every challenged block locally across $q$ steps is $(1-\delta)^q$, yielding single-epoch detection probability $P_{\text{detect}}(\delta, q) = 1 - (1-\delta)^q$ (Eq.~\eqref{eq:por_detect}). If $L_u$ instead outsources storage to a remote peer at one-way latency $\tau_{\text{rtt}}/2$ (round-trip $\tau_{\text{rtt}}$), causal dependency of $\text{idx}_i$ on $B_{i-1}$ forbids pipelining across steps: $L_u$ incurs total elapsed latency $\Delta t \ge q \cdot \tau_{\text{rtt}}$, deterministically exceeding $\Delta_{\text{por}}$ whenever $\tau_{\text{rtt}} > \Delta_{\text{por}}/q$.
+    \item \emph{Corpus Durability:} Because HRW placement enforces jurisdictional and ASN diversity across $R_{\text{rep}} = 12$ replicas and failed nodes are re-replicated within one repair window upon failing two daily PoR-Chain epochs, losing an artifact permanently during a given repair window requires all $R_{\text{rep}}$ replicas to fail permanently within the same window. Under independent per-window loss probability $p_w \le 0.05$, the per-window failure probability is $p_w^{12} \le (0.05)^{12} = 2.44 \times 10^{-16}$, and by the union bound over $52$ weekly windows per year, annualized loss probability is $\le 52 \times 2.44 \times 10^{-16} = 1.27 \times 10^{-14} < 10^{-12}$.
+\end{enumerate}
+\end{proof}
+
+\begin{proof}[Proof of Proposition~1 (Stateless Gateway Availability \& Sybil Quarantine)]
+Under independent gateway outage probability $p_{\text{down}}$, client failover across $K$ distinct university gateways fails iff all $K$ gateways are simultaneously unavailable, occurring with probability $p_{\text{down}}^K$. Because clients recompute $\mathsf{CIDv1}$ over raw response bytes locally, any corrupted payload served by a compromised gateway is rejected unless the adversary finds a SHA-256 second preimage. Finally, because pinning nodes subscribe exclusively to verified Transparency Log entries signed under whitelisted keys $\mathcal{K}_{\text{trust}}$ (and ignore unreferenced DHT advertisements), arbitrary unvouched DHT traffic consumes $0$ bytes of consortium disk or index state.
+\end{proof}
+
+\section{AI Coding Agent Implementation Blueprint \& Conformance Suite}
+\label{app:agent}
+This appendix specifies every concrete engineering detail required for an autonomous AI coding agent (or human engineering team) to construct, deploy, and test a complete, interoperable CAIRN~v1 node, overlay journal backend, and stateless verification gateway directly from this specification.
+
+\subsection{Recommended Repository Layout \& Production Stack}
+\begin{verbatim}
+cairn-node/
+|-- pyproject.toml             # Python 3.11+: cbor2, cryptography, fastapi, uvicorn, httpx, pytest
+|-- cairn/
+|   |-- core.py                # Listing 1 verbatim (DAG-CBOR, CIDv1, BEP-52, RFC 9474, RFC 6962, PoR)
+|   |-- frost_adapter.py       # RFC 9591 FROST(Ed25519, SHA-512) wrapper (PyO3 frost-ed25519 / pyfrost)
+|   |-- storage.py             # Dual-backend adapter: IPFS Kubo HTTP RPC (/api/v0/block/*) + libtorrent v2
+|   |-- trust_policy.py        # Signed TrustPolicy loader (K_trust whitelist + OPEN_LICENSES firewall)
+|   |-- por_daemon.py          # Daily PoR-Chain challenger/responder + HRW shard auto-repair loop
+|   |-- gateway.py             # Listing 2: Stateless FastAPI HTTPS verification gateway + client failover
+|   `-- cli.py                 # CLI: cairn {keygen,pack,submit,pool,review,decide,verify,serve}
+`-- tests/
+    `-- test_conformance.py    # Seven-gate automated security, red-team, & durability test suite
+\end{verbatim}
+\noindent\textbf{Transport & Threshold Library Bindings.}
+For production deployments, bind \texttt{frost\_adapter.py} to the audited Rust \texttt{frost-ed25519} crate (Zcash Foundation RFC~9591 reference implementation, exposed via \texttt{maturin}/\texttt{PyO3}) so threshold signatures verify identically through \texttt{core.verify\_record} with zero changes to verifiers. Bind \texttt{storage.py} to a local IPFS Kubo daemon (\texttt{POST /api/v0/block/put?cid-codec=raw\&mhtype=sha2-256} and \texttt{dag-cbor}) for bundles $\le 100\text{ MiB}$, and \texttt{libtorrent>=2.0.9} (\texttt{create\_torrent.v2\_only}) for datasets $> 100\text{ MiB}$, sharing the exact $16\text{ KiB}$ block directory.
+
+\subsection{Stateless HTTP Gateway \& Node RPC Interface Specification}
+Every university library node exposes the stateless REST interface in Table~\ref{tab:api}. All endpoints return \texttt{X-CAIRN-STH-Root} (hex SHA-256 of latest witness-cosigned STH) and \texttt{X-CAIRN-Verified: true} after local CID/signature validation.
+
+\begin{sidewaystable}
+\centering
+\caption{Normative CAIRN~v1 Stateless HTTP Gateway and Consortium PoR-Chain RPC Endpoints.}
+\label{tab:api}
+\vspace{4pt}
+\small
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.35}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{0.21\textwidth}>{\raggedright\arraybackslash}p{0.23\textwidth}L@{}}
+\toprule
+\textbf{Method \& Path} & \textbf{Response MIME} & \textbf{Semantics, Caching, \& Verification Contract} \\
+\midrule
+\texttt{GET /v1/cid/\{cid\}} & \texttt{application/octet-stream} or\newline\texttt{application/vnd.ipld.dag-cbor} & Fetch raw block or DAG-CBOR object by base32lower \texttt{CIDv1}. MUST set \texttt{Cache-Control: public, max-age=31536000, immutable} and \texttt{ETag: "\{cid\}"}. Client recomputes SHA-256 locally. \\
+\addlinespace[3pt]
+\texttt{GET /v1/paper/\{cid\}/bundle} & \texttt{application/json} & Returns hydrated paper record: revision DAG chain, verified \texttt{ReviewAttestation} list, FROST \texttt{EditorialDecision}s, \texttt{DeAnonAttestation}, and RFC~6962 inclusion proofs. \\
+\addlinespace[3pt]
+\texttt{POST /v1/log/append} & \texttt{application/json} & Submits DAG-CBOR attestation; enforces \texttt{TrustPolicy} (valid signature under $\mathcal{K}_{\text{trust}}$ or valid submission/review ticket + \texttt{OPEN\_LICENSES}); returns \texttt{\{leaf\_index, sth, inclusion\_proof\}}. \\
+\addlinespace[3pt]
+\texttt{GET /v1/log/sth} & \texttt{application/json} & Returns latest witness-cosigned \texttt{SignedTreeHead} (\texttt{tree\_size}, \texttt{root\_hash}, \texttt{sig}, \texttt{cosigs}). \\
+\addlinespace[3pt]
+\texttt{GET /v1/log/consistency}\newline\texttt{?first=m\&second=n} & \texttt{application/json} & Returns hex-encoded RFC~6962 consistency proof linking tree size $m$ to $n$. \\
+\addlinespace[3pt]
+\texttt{POST /v1/por/challenge} & \texttt{application/octet-stream} & Consortium PoR-Chain RPC: accepts \texttt{\{epoch, nonce\_hex, q\}}; responds within $\Delta_{\text{por}} = 500\text{ ms}$ with CBOR-encoded \texttt{[(block\_bytes, merkle\_proof), ...]} for $q=64$ chained $16\text{ KiB}$ blocks. \\
+\addlinespace[3pt]
+\texttt{GET /v1/health} & \texttt{application/json} & Returns node peer ID, ASN, HRW shard count, latest STH size, and pinned bytes. \\
+\bottomrule
+\end{tabularx}
+\end{sidewaystable}
+
+\subsection{Stateless Gateway, Curated Pinning Firewall, \& Failover Client (\texttt{cairn\_gateway.py})}
+Listing~\ref{lst:gateway} implements the runnable FastAPI stateless verification gateway, curated \texttt{TrustPolicy} firewall, and client-side multi-gateway failover resolver with local \texttt{CIDv1} integrity checking.
+
+\begin{lstlisting}[language=Python, caption={Runnable FastAPI stateless gateway, curated \texttt{TrustPolicy} pinning firewall, and multi-gateway failover client (\texttt{cairn\_gateway.py}).}, label={lst:gateway}]
+"""cairn_gateway.py -- Stateless Verification Gateway, TrustPolicy Firewall & Failover Client.
+Dependencies: pip install fastapi uvicorn httpx
+Run server:   uvicorn cairn_gateway:app --host 0.0.0.0 --port 8080
+"""
+from __future__ import annotations
+import hashlib, struct, time
+from fastapi import FastAPI, HTTPException, Response
+import cbor2, httpx
+from cairn_core import (
+    CID, OPEN_LICENSES, TransparencyLog, bep52_merkle_tree, bep52_prove,
+    cid_from_dag_cbor, cid_from_raw, dag_cbor_encode, verify_record,
+)
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+class CuratedPinningStore:
+    """In-memory / disk-backed content-addressed store with TrustPolicy Sybil firewall."""
+    def __init__(self, peer_id: str, trusted_journal_pks: dict[str, bytes]):
+        self.peer_id = peer_id
+        self.trusted_pks = trusted_journal_pks  # journal_did -> 32-byte Ed25519/FROST PK
+        self.blocks: dict[str, bytes] = {}      # cid_str -> raw bytes
+        self.por_files: list[tuple[bytes, list[bytes], list[list[bytes]]]] = []
+        self.log = TransparencyLog("cairn-log-1", ed25519.Ed25519PrivateKey.generate())
+
+    def put_raw_artifact(self, data: bytes) -> tuple[CID, bytes]:
+        root, chunks, levels = bep52_merkle_tree(data)
+        cid = cid_from_raw(data)
+        self.blocks[cid.to_str()] = data
+        if chunks:
+            self.por_files.append((root, chunks, levels))
+        return cid, root
+
+    def ingest_certified_decision(self, decision_cbor: bytes, revision_cbor: bytes) -> dict:
+        """Curated pinning gate: rejects untrusted boards, bad sigs, or non-open licenses."""
+        dec = cbor2.loads(decision_cbor)
+        rev = cbor2.loads(revision_cbor)
+        j_did = dec.get("journal_did", "")
+        if j_did not in self.trusted_pks:
+            raise PermissionError(f"Untrusted journal DID (Sybil quarantine): {j_did}")
+        if rev.get("license_spdx") not in OPEN_LICENSES:
+            raise PermissionError(f"Non-open license rejected (copyright firewall): {rev.get('license_spdx')}")
+        dec_body = {k: v for k, v in dec.items() if k != "sig"}
+        if not verify_record(self.trusted_pks[j_did], "CAIRN-DECISION-v1", dec_body, dec["sig"]):
+            raise PermissionError("Invalid FROST/Ed25519 EditorialDecision signature")
+        dec_cid, dec_canon = cid_from_dag_cbor(dec)
+        rev_cid, rev_canon = cid_from_dag_cbor(rev)
+        self.blocks[dec_cid.to_str()] = dec_canon
+        self.blocks[rev_cid.to_str()] = rev_canon
+        leaf_idx = self.log.append(dec_cid.raw)
+        sth = self.log.signed_tree_head()
+        proof = [h.hex() for h in self.log.inclusion_proof(leaf_idx)]
+        return {"decision_cid": dec_cid.to_str(), "leaf_index": leaf_idx,
+                "sth_root": sth["root_hash"].hex(), "tree_size": sth["tree_size"], "proof": proof}
+
+    def answer_por_challenge(self, sth_root: bytes, epoch: int, nonce: bytes, q: int = 64) -> bytes:
+        flat_blocks = [(root, chunks[i], bep52_prove(levels, i))
+                       for root, chunks, levels in self.por_files for i in range(len(chunks))]
+        if not flat_blocks:
+            raise ValueError("No pinned blocks available")
+        h = hashlib.sha256(
+            b"CAIRN-POR-INIT-v1\x00" + sth_root + struct.pack(">Q", epoch) + self.peer_id.encode() + nonce
+        ).digest()
+        transcript = []
+        for _ in range(q):
+            idx = struct.unpack(">Q", h[:8])[0] % len(flat_blocks)
+            _, blk, proof = flat_blocks[idx]
+            transcript.append((blk, [[s, p] for s, p in proof]))
+            h = hashlib.sha256(b"CAIRN-POR-STEP-v1\x00" + h + blk).digest()
+        return cbor2.dumps(transcript)
+
+STORE = CuratedPinningStore(peer_id="univ-lib-001", trusted_journal_pks={})
+app = FastAPI(title="CAIRN v1 Stateless Verification Gateway")
+
+@app.get("/v1/cid/{cid_str}")
+def get_cid(cid_str: str):
+    data = STORE.blocks.get(cid_str)
+    if data is None:
+        raise HTTPException(status_code=404, detail="CID not pinned on this mirror")
+    cid_obj = CID.from_str(cid_str)
+    expected = cid_from_raw(data) if cid_obj.raw[1] == 0x55 else CID(b"\x01\x71\x12\x20" + hashlib.sha256(data).digest())
+    if expected.raw != cid_obj.raw:
+        raise HTTPException(status_code=500, detail="Local block corruption detected")
+    mime = "application/vnd.ipld.dag-cbor" if cid_obj.raw[1] == 0x71 else "application/octet-stream"
+    return Response(content=data, media_type=mime, headers={
+        "Cache-Control": "public, max-age=31536000, immutable", "ETag": f'"{cid_str}"',
+        "X-CAIRN-Verified": "true", "X-CAIRN-STH-Root": STORE.log.signed_tree_head()["root_hash"].hex(),
+    })
+
+@app.get("/v1/log/sth")
+def get_sth():
+    sth = STORE.log.signed_tree_head()
+    return {"log_id": sth["log_id"], "tree_size": sth["tree_size"], "ts": sth["ts"],
+            "root_hash": sth["root_hash"].hex(), "sig": sth["sig"].hex()}
+
+@app.get("/v1/log/consistency")
+def get_consistency(first: int, second: int):
+    return {"first": first, "second": second,
+            "proof": [p.hex() for p in STORE.log.consistency_proof(first, second)]}
+
+@app.post("/v1/por/challenge")
+def post_por(req: dict):
+    t0 = time.perf_counter()
+    payload = STORE.answer_por_challenge(
+        bytes.fromhex(req["sth_root"]), int(req["epoch"]), bytes.fromhex(req["nonce_hex"]), int(req.get("q", 64))
+    )
+    return Response(content=payload, media_type="application/octet-stream",
+                    headers={"X-CAIRN-PoR-Ms": f"{(time.perf_counter() - t0) * 1000:.2f}"})
+
+def fetch_verified_with_failover(cid_str: str, gateways: list[str], timeout_s: float = 2.0) -> bytes:
+    """Stateless client failover: skips 503/timeouts and verifies CIDv1 hash locally."""
+    target = CID.from_str(cid_str)
+    for base_url in gateways:
+        try:
+            r = httpx.get(f"{base_url.rstrip('/')}/v1/cid/{cid_str}", timeout=timeout_s)
+            if r.status_code != 200:
+                continue
+            digest = hashlib.sha256(r.content).digest()
+            if digest == target.raw[4:]:  # Local cryptographic integrity check!
+                return r.content
+        except httpx.HTTPError:
+            continue
+    raise RuntimeError(f"All {len(gateways)} gateways failed or returned corrupted bytes for {cid_str}")
+\end{lstlisting}
+
+\subsection{Seven-Gate Automated Conformance \& Red-Team Acceptance Suite}
+Any autonomous coding agent implementing CAIRN MUST execute and pass the following seven deterministic acceptance gates (implemented in \texttt{tests/test\_conformance.py}) before declaring a build compliant:
+\begin{enumerate}
+    \item \textbf{Gate 1 (Canonical DAG-CBOR \& Dual-Root Parity):} Verify that reordered Python dict insertion orders serialize to byte-identical \texttt{CIDv1}s, floating-point fields raise \texttt{TypeError}, and a $64\text{ KiB}$ file's BEP-52 Merkle root verifies every leaf inclusion proof while rejecting a single flipped bit.
+    \item \textbf{Gate 2 (Strict Ed25519 \& Cross-DST Replay Rejection):} Verify valid signatures pass, a signature with scalar $S \ge L$ is rejected, and a valid \texttt{CAIRN-REV-v1} signature replayed as \texttt{CAIRN-DECISION-v1} is rejected.
+    \item \textbf{Gate 3 (Double-Blind Commitment \& RFC~9474 Blind Ticket Lifecycle):} Execute full Algorithm~\ref{alg:lifecycle} with $m=3$ reviewers: assert $C_{\text{auth}}$ opens cleanly to the true authors and fails on altered author lists; assert all 3 unblinded RSA-PSS tickets verify via OpenSSL/\texttt{cryptography}; assert a 4th ticket request raises \texttt{PermissionError}; and assert replaying reviewer~1's ticket onto a different \texttt{submission\_cid} returns \texttt{False}.
+    \item \textbf{Gate 4 (RFC~6962 Inclusion \& Split-View Equivocation Detection):} Append $N=17$ records, verify inclusion proofs for all indices $0 \dots 16$ and consistency proofs across $(m, n) \in \{(1, 2), (2, 3), (3, 5), (4, 11), (9, 17)\}$, then mutate leaf~2 in a forked log and assert \texttt{verify\_consistency} deterministically returns \texttt{False}.
+    \item \textbf{Gate 5 (PoR-Chain Local Pass, Free-Rider Fail, \& Proxy Timeout Fail):} Pin $128$ blocks ($2\text{ MiB}$), run \texttt{answer\_por\_challenge} ($q=64$), assert \texttt{verify\_por\_chain} passes at $\Delta t < 50\text{ ms}$; corrupt 1 challenged block and assert Merkle rejection; simulate $\Delta t = 650\text{ ms} > 500\text{ ms}$ (proxy outsourcing) and assert timeout rejection.
+    \item \textbf{Gate 6 (Curated Pinning Quarantine \& Copyright Firewall):} Submit an \texttt{EditorialDecision} signed by an unknown Sybil key and assert \texttt{CuratedPinningStore} raises \texttt{PermissionError} ($0$ bytes stored); submit a board-signed decision referencing \texttt{license\_spdx="All-Rights-Reserved"} and assert rejection; submit a valid \texttt{CC-BY-4.0} board-signed decision and assert clean ingestion.
+    \item \textbf{Gate 7 (Multi-Gateway \texttt{503} & Corruption Failover):} Point \texttt{fetch\_verified\_with\_failover} at 3 mock gateways---Gateway~1 returning HTTP~\texttt{503}, Gateway~2 returning HTTP~\texttt{200} with 1 tampered byte, Gateway~3 returning authentic bytes---and assert the client silently rejects Gateways~1--2 and returns verified bytes from Gateway~3.
+\end{enumerate}
+
+\end{document}

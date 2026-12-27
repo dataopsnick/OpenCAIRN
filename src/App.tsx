@@ -163,8 +163,24 @@ export default function App() {
       {/* Quiet Apple-style Footer */}
       <footer className="border-t border-black/[0.08] mt-16">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-8 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#6E6E73]">
-          <div>CAIRN Open Research Network · Content-addressed scholarly publishing</div>
+          <div>CAIRN Open Research Network · Reference implementation of the CAIRN protocol specification</div>
           <div className="flex flex-wrap items-center gap-5">
+            <a
+              href="/paper/(preprint%20v0)%20paper.pdf"
+              target="_blank"
+              rel="noreferrer"
+              className="text-[#0071E3] hover:underline font-medium transition-colors"
+            >
+              Read Paper (PDF)
+            </a>
+            <a
+              href="https://github.com/dataopsnick/opencairn"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-[#1D1D1F] transition-colors"
+            >
+              Reference Code
+            </a>
             <a href="/v1/health" target="_blank" rel="noreferrer" className="hover:text-[#1D1D1F] transition-colors">
               Node Health
             </a>
