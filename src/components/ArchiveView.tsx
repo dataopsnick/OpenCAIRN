@@ -453,12 +453,12 @@ export function ArchiveView({
               </a>
               <span className="text-black/[0.18]" aria-hidden="true">·</span>
               <a
-                href="/paper/main.tex"
+                href="https://github.com/dataopsnick/opencairn"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-[#6E6E73] hover:text-[#1D1D1F] transition-colors whitespace-nowrap"
               >
-                LaTeX
+                Code (GitHub)
               </a>
             </div>
           </aside>
